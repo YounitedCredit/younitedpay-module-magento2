@@ -23,9 +23,20 @@ use Magento\Framework\App\Action\Context;
 use Magento\Framework\Controller\Result\JsonFactory;
 use Magento\Framework\Controller\Result\RawFactory;
 use Magento\Framework\View\LayoutFactory;
+use YounitedCredit\YounitedPay\Model\RateLimiter;
 
 class Maturity extends \Magento\Framework\App\Action\Action
 {
+    /**
+     * Maximum requests per client IP and per minute
+     */
+    private const RATE_LIMIT = 60;
+
+    /**
+     * @var RateLimiter
+     */
+    private $rateLimiter;
+
     /**
      * @var LayoutFactory
      */
@@ -60,6 +71,7 @@ class Maturity extends \Magento\Framework\App\Action\Action
      * @param \Magento\Framework\View\Result\LayoutFactory $resultLayoutFactory
      * @param \Magento\Framework\Controller\Result\JsonFactory $jsonResultFactory
      * @param \YounitedCredit\YounitedPay\Helper\Maturity $maturityHelper
+     * @param RateLimiter $rateLimiter
      */
     public function __construct(
         Context $context,
@@ -67,8 +79,10 @@ class Maturity extends \Magento\Framework\App\Action\Action
         LayoutFactory $layoutFactory,
         JsonFactory $jsonResultFactory,
         \Magento\Framework\View\Result\LayoutFactory $resultLayoutFactory,
-        \YounitedCredit\YounitedPay\Helper\Maturity $maturityHelper
+        \YounitedCredit\YounitedPay\Helper\Maturity $maturityHelper,
+        RateLimiter $rateLimiter
     ) {
+        $this->rateLimiter = $rateLimiter;
         $this->layoutFactory = $layoutFactory;
         parent::__construct($context);
         $this->resultRawFactory = $resultRawFactory;
@@ -85,6 +99,12 @@ class Maturity extends \Magento\Framework\App\Action\Action
     public function execute()
     {
         $request = $this->getRequest();
+        if (!$this->rateLimiter->isAllowed('maturity', self::RATE_LIMIT)) {
+            $result = $this->jsonResultFactory->create();
+            $result->setHttpResponseCode(429);
+            return $result->setData([]);
+        }
+
         if (!$request->getParam('location')) {
             return $this->executeCheckout();
         }
@@ -100,13 +120,18 @@ class Maturity extends \Magento\Framework\App\Action\Action
         $data = ['ajax' => true];
         foreach ($params as $oneParam) {
             if (!$request->getParam($oneParam)) {
-                return $resultRaw->setContents($block->toHtml());    
+                return $resultRaw->setContents($block->toHtml());
             }
             $data[$oneParam] = $request->getParam($oneParam);
-            if ($oneParam === 'amount') {
-                $data[$oneParam] = str_replace('-', '.', $data[$oneParam]);
-            }
         }
+        $amount = $this->getValidAmount();
+        if ($amount === null) {
+            $resultRaw->setHttpResponseCode(400);
+            return $resultRaw->setContents('');
+        }
+        $data['amount'] = $amount;
+        // The store always comes from the request scope, never from the client
+        $data['store'] = $this->maturityHelper->getStore()->getCode();
         $data['location'] = 'ajax';
 
         $block->setData($data);
@@ -123,12 +148,35 @@ class Maturity extends \Magento\Framework\App\Action\Action
             return $result;
         }
 
-        $data = $this->maturityHelper->getInstallments(
-            str_replace('-', '.', $request->getParam('amount')),
-            $request->getParam('store')
-        );
+        $amount = $this->getValidAmount();
+        if ($amount === null) {
+            $result->setHttpResponseCode(400);
+            return $result->setData([]);
+        }
+
+        // The store always comes from the request scope, never from the client
+        $data = $this->maturityHelper->getInstallments($amount, (int) $this->maturityHelper->getStore()->getId());
 
         $result->setData($data);
         return $result;
+    }
+
+    /**
+     * Amount sent by the widget ("-" is used as decimal separator), or null when it is not a valid price
+     *
+     * @return float|null
+     */
+    private function getValidAmount()
+    {
+        $raw = str_replace('-', '.', trim((string) $this->getRequest()->getParam('amount')));
+        if (!is_numeric($raw)) {
+            return null;
+        }
+        $amount = (float) $raw;
+        if (!is_finite($amount) || $amount <= 1) {
+            return null;
+        }
+
+        return round($amount, 2);
     }
 }

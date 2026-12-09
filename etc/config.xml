@@ -24,6 +24,7 @@
             <general>
                 <mode>dev</mode>
                 <api_debug>0</api_debug>
+                <invoice_mode>automatic</invoice_mode>
             </general>
         </younited_setup>
         <younited_appearance>

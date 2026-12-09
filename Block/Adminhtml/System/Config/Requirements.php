@@ -26,8 +26,8 @@ use Magento\Framework\Encryption\EncryptorInterface;
 use Magento\Store\Model\ScopeInterface;
 use YounitedCredit\YounitedPay\Helper\Config;
 Use YounitedCredit\YounitedPay\Helper\YounitedClient;
-use YounitedPaySDK\Model\BestPrice;
-use YounitedPaySDK\Request\BestPriceRequest;
+use YounitedPaySDK\Model\NewAPI\Request\GetOffers;
+use YounitedPaySDK\Request\NewAPI\GetOffersRequest;
 
 class Requirements extends \Magento\Config\Block\System\Config\Form\Field
 {
@@ -80,6 +80,27 @@ class Requirements extends \Magento\Config\Block\System\Config\Form\Field
     }
 
     /**
+     * Highest TLS version cURL can negotiate, read locally (no outbound call)
+     *
+     * @param array $curlInfo result of curl_version()
+     *
+     * @return float
+     */
+    private function getLocalTlsVersion(array $curlInfo)
+    {
+        $hasSsl = isset($curlInfo['features']) && defined('CURL_VERSION_SSL')
+            && ($curlInfo['features'] & CURL_VERSION_SSL);
+        if (!$hasSsl || empty($curlInfo['ssl_version'])) {
+            return 0.0;
+        }
+        if (defined('CURL_SSLVERSION_TLSv1_3')) {
+            return 1.3;
+        }
+
+        return defined('CURL_SSLVERSION_TLSv1_2') ? 1.2 : 0.0;
+    }
+
+    /**
      * Decorate HTML row
      *
      * @param \Magento\Framework\Data\Form\Element\AbstractElement $element
@@ -100,14 +121,7 @@ class Requirements extends \Magento\Config\Block\System\Config\Form\Field
             $curl_info = curl_version();
             $curl_version = 'version v' . $curl_info['version'];
             $ssl_version = $curl_info['ssl_version'];
-
-            $ch = curl_init('https://www.howsmyssl.com/a/check');
-            curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-            $data = curl_exec($ch);
-            curl_close($ch);
-
-            $json = json_decode($data);
-            $tls_version = (float)str_replace('TLS ', '', $json->tls_version);
+            $tls_version = $this->getLocalTlsVersion($curl_info);
         }
 
         $format .= '<div class="config-younited-server"><span class="' . $isValid . '"></span> CURL - '
@@ -131,8 +145,8 @@ class Requirements extends \Magento\Config\Block\System\Config\Form\Field
             $format .= '<div class="config-younited-server"><span class="' . $isValid
                 . '"></span> Connected to Younited API</div>';
         } catch (\Exception $e) {
-            $format .= '<div class="config-younited-server">Please Check SDK installation: '
-                . $e->getMessage() . '</div>';
+            // Exception details are not printed in the page
+            $format .= '<div class="config-younited-server">Please Check SDK installation.</div>';
         }
 
         $isValid = $this->isWebhookConnected() ? 'valid' : 'invalid';
@@ -228,21 +242,31 @@ class Requirements extends \Magento\Config\Block\System\Config\Form\Field
             $scope
         );
 
-        if (!$clientId || !$clientSecret) {
+        $shopCode = $this->getConfig(
+            Config::XML_PATH_API_SHOP_CODE . $production,
+            $storeId,
+            $scope
+        );
+
+        if (!$clientId || !$clientSecret || !$shopCode) {
             return false;
         }
 
         $client = $this->client;
-        $body = new BestPrice();
-        $body->setBorrowedAmount(149.01);
-
-        if ($apiMode !== 'dev') {
-            $request = (new BestPriceRequest())->setModel($body);
-        } else {
-            $request = (new BestPriceRequest())->enableSandbox()->setModel($body);
-        }
 
         try {
+            // Same offers call as the maturities list of the configuration
+            $body = (new GetOffers())
+                ->setShopCode($shopCode)
+                ->setAmount(1500)
+                ->setMaturityRangeMin(1)
+                ->setMaturityRangeStep(1)
+                ->setMaturityRangeMax(84);
+
+            $request = ($apiMode !== 'dev')
+                ? (new GetOffersRequest())->setModel($body)
+                : (new GetOffersRequest())->enableSandbox()->setModel($body);
+
             $response = $client->setCredential($clientId, $clientSecret)->sendRequest($request);
             return ($response->getStatusCode() === 200);
         } catch (\Exception $e) {

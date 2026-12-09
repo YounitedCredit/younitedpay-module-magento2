@@ -21,6 +21,9 @@ namespace YounitedCredit\YounitedPay\Controller;
 
 use Magento\Customer\Api\AccountManagementInterface;
 use Magento\Customer\Api\CustomerRepositoryInterface;
+use YounitedCredit\YounitedPay\Model\OrderGuard;
+use YounitedCredit\YounitedPay\Model\ReturnToken;
+use YounitedCredit\YounitedPay\Model\V2\PaymentApi;
 
 abstract class Contract extends \Magento\Checkout\Controller\Onepage
 {
@@ -50,6 +53,16 @@ abstract class Contract extends \Magento\Checkout\Controller\Onepage
     protected $logger;
 
     /**
+     * @var OrderGuard
+     */
+    protected $orderGuard;
+
+    /**
+     * @var ReturnToken
+     */
+    protected $returnToken;
+
+    /**
      * Contract constructor.
      *
      * @param \Magento\Framework\App\Action\Context $context
@@ -71,6 +84,8 @@ abstract class Contract extends \Magento\Checkout\Controller\Onepage
      * @param \Magento\Sales\Api\OrderManagementInterface $orderManagement
      * @param \Magento\Quote\Api\CartRepositoryInterface $cartRepository
      * @param \YounitedCredit\YounitedPay\Model\Logger\YounitedLogger $logger
+     * @param OrderGuard $orderGuard
+     * @param ReturnToken $returnToken
      */
     public function __construct(
         \Magento\Framework\App\Action\Context $context,
@@ -91,7 +106,9 @@ abstract class Contract extends \Magento\Checkout\Controller\Onepage
         \YounitedCredit\YounitedPay\Helper\Maturity $maturityHelper,
         \Magento\Sales\Api\OrderManagementInterface $orderManagement,
         \Magento\Quote\Api\CartRepositoryInterface $cartRepository,
-        \YounitedCredit\YounitedPay\Model\Logger\YounitedLogger $logger
+        \YounitedCredit\YounitedPay\Model\Logger\YounitedLogger $logger,
+        OrderGuard $orderGuard,
+        ReturnToken $returnToken
     ) {
         parent::__construct(
             $context,
@@ -115,6 +132,8 @@ abstract class Contract extends \Magento\Checkout\Controller\Onepage
         $this->orderManagement = $orderManagement;
         $this->cartRepository = $cartRepository;
         $this->logger = $logger;
+        $this->orderGuard = $orderGuard;
+        $this->returnToken = $returnToken;
     }
 
     /**
@@ -134,7 +153,6 @@ abstract class Contract extends \Magento\Checkout\Controller\Onepage
      */
     public function redirectToCart(\Magento\Framework\Phrase $message)
     {
-        // Mettre la commande en processing
         $session = $this->getOnepage()->getCheckout();
         if (!$this->_objectManager->get(\Magento\Checkout\Model\Session\SuccessValidator::class)->isValid()) {
             return $this->resultRedirectFactory->create()->setPath('checkout/cart');
@@ -142,6 +160,25 @@ abstract class Contract extends \Magento\Checkout\Controller\Onepage
 
         $orderId = $session->getLastOrderId();
         $order = $this->orderRepository->get($orderId);
+
+        // Never cancel an order that is not a Younited order still waiting for its payment
+        if (!$this->orderGuard->canProcessPayment($order)
+            || PaymentApi::isV2Payment($order->getPayment()->getAdditionalInformation())
+        ) {
+            $this->logger->warning(
+                '[younited pay] cancellation refused for order ' . $order->getIncrementId()
+                . ' (payment method or state not eligible)'
+            );
+            return $this->resultRedirectFactory->create()->setPath('checkout/cart');
+        }
+
+        // Only a return URL issued for this order may cancel it
+        if (!$this->returnToken->isValid($order, $this->getRequest()->getParam(ReturnToken::PARAM))) {
+            $this->logger->warning(
+                '[younited pay] cancellation refused for order ' . $order->getIncrementId() . ' (invalid return token)'
+            );
+            return $this->resultRedirectFactory->create()->setPath('checkout/cart');
+        }
 
         $this->messageManager->addErrorMessage($message);
         $quote = $this->cartRepository->get($order->getQuoteId());

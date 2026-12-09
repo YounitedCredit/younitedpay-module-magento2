@@ -99,6 +99,27 @@
                         <![CDATA[This information is located in your dashboard: 'Settings' > 'General settings'.]]>
                     </comment>
                 </field>
+                <field id="shop_code" translate="label" type="select" sortOrder="45" showInDefault="0" showInWebsite="1" canRestore="1" showInStore="1">
+                    <label>Shop Code</label>
+                    <frontend_model>YounitedCredit\YounitedPay\Block\Adminhtml\System\Config\ShopCode</frontend_model>
+                    <comment>
+                        <![CDATA[API must be connected with good credentials to have shopCodes here.]]>
+                    </comment>
+                </field>
+                <field id="shop_code_production" translate="label" type="select" sortOrder="45" showInDefault="0" showInWebsite="1" canRestore="1" showInStore="1">
+                    <label>Shop Code</label>
+                    <frontend_model>YounitedCredit\YounitedPay\Block\Adminhtml\System\Config\ShopCode</frontend_model>
+                    <comment>
+                        <![CDATA[API must be connected with good credentials to have shopCodes here.]]>
+                    </comment>
+                </field>
+                <field id="invoice_mode" translate="label comment" type="select" sortOrder="46" showInDefault="1" showInWebsite="1" showInStore="1">
+                    <label>Invoice creation</label>
+                    <source_model>YounitedCredit\YounitedPay\Model\Config\Source\InvoiceMode</source_model>
+                    <comment>
+                        <![CDATA[When set to manual, no invoice is prepared and sent to the customers when the order is moved to processing]]>
+                    </comment>
+                </field>
                 <field id="enable_ip_whitelist" translate="label" type="select" sortOrder="50" showInDefault="1" showInStore="1" showInWebsite="1">
                     <label>Enable IP Whitelist</label>
                     <source_model>Magento\Config\Model\Config\Source\Yesno</source_model>

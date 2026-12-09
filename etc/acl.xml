@@ -22,9 +22,11 @@
     <acl>
         <resources>
             <resource id="Magento_Backend::admin">
-                <resource id="Magento_Backend::system">
-                    <resource id="Magento_Backend::convert">
-                        <resource id="YounitedCredit_YounitedPay::general_settings" title="YounitedCredit Settings" sortOrder="105"/>
+                <resource id="Magento_Backend::stores">
+                    <resource id="Magento_Backend::stores_settings">
+                        <resource id="Magento_Config::config">
+                            <resource id="YounitedCredit_YounitedPay::general_settings" title="YounitedCredit Settings" sortOrder="105"/>
+                        </resource>
                     </resource>
                 </resource>
             </resource>

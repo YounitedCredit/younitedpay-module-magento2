@@ -28,7 +28,7 @@ $title = $block->getMethod()->getTitle();
 ?>
 <dl class="payment-method">
     <dt class="title">
-        <img src="<?= $block->escapeHtml($block->getYpImage()) ?>" alt="<?= $block->escapeHtml($title) ?>"/>
+        <img src="<?= $block->escapeUrl($block->getYpImage()) ?>" alt="<?= $block->escapeHtml($title) ?>"/>
     </dt>
     <?php if ($specificInfo): ?>
         <dd class="content">

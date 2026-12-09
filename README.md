@@ -6,7 +6,7 @@ The **Younited Pay module for Magento 2** is a PHP module which allows you to ac
 
 ### Manual installation
 
-With PHP >= 7.2 :
+With PHP >= 8.0 :
 - Install SDK using Composer: `composer require 202ecommerce/younitedpay-sdk:3.2`
 
 - Copy/Paste module files to your Magento root directory (app/code/YounitedCredit/YounitedPay)

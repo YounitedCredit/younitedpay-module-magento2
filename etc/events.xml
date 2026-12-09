@@ -19,8 +19,11 @@
  */
 -->
 <config xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="urn:magento:framework:Event/etc/events.xsd">
-    <event name="sales_order_save_before">
+    <event name="sales_order_save_commit_after">
         <observer name="validate_younited_credit_on_shipped_order" instance="YounitedCredit\YounitedPay\Observer\ValidateCredit" />
+    </event>
+    <event name="order_cancel_after">
+        <observer name="younitedpay_cancel_payment" instance="YounitedCredit\YounitedPay\Observer\CancelPayment" />
     </event>
     <event name="sales_order_creditmemo_save_before">
         <observer name="withdraw_younited_credit" instance="YounitedCredit\YounitedPay\Observer\WithdrawCredit" />
