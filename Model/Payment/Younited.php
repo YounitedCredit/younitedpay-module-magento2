@@ -23,9 +23,17 @@ use Magento\Directory\Helper\Data as DirectoryHelper;
 use Magento\Framework\DataObject;
 use Magento\Quote\Api\Data\PaymentInterface;
 use YounitedCredit\YounitedPay\Helper\Maturity;
+use YounitedCredit\YounitedPay\Model\IpWhitelist;
 
 class Younited extends \Magento\Payment\Model\Method\AbstractMethod
 {
+    public const CODE = 'younited';
+
+    /**
+     * @var IpWhitelist
+     */
+    private $ipWhitelist;
+
     /**
      * @var \Magento\Store\Model\StoreManagerInterface
      */
@@ -104,7 +112,7 @@ class Younited extends \Magento\Payment\Model\Method\AbstractMethod
     /**
      * @var string
      */
-    protected $_code = 'younited';
+    protected $_code = self::CODE;
 
     /**
      * Younited constructor.
@@ -132,7 +140,8 @@ class Younited extends \Magento\Payment\Model\Method\AbstractMethod
         \Magento\Store\Model\StoreManagerInterface $storeManager,
         Maturity $maturityHelper,
         ?DirectoryHelper $directory = null,
-        array $data = []
+        array $data = [],
+        ?IpWhitelist $ipWhitelist = null
     ) {
         parent::__construct(
             $context,
@@ -150,6 +159,8 @@ class Younited extends \Magento\Payment\Model\Method\AbstractMethod
 
         $this->storeManager = $storeManager;
         $this->maturityHelper = $maturityHelper;
+        $this->ipWhitelist = $ipWhitelist
+            ?: \Magento\Framework\App\ObjectManager::getInstance()->get(IpWhitelist::class);
 
         $this->_minAmount = $this->getConfigData('min_order_total');
         $this->_maxAmount = $this->getConfigData('max_order_total');
@@ -280,6 +291,10 @@ class Younited extends \Magento\Payment\Model\Method\AbstractMethod
         }
 
         if (empty($quote->getData('grand_total'))) {
+            return false;
+        }
+
+        if (!$this->ipWhitelist->isAllowed($quote->getStoreId())) {
             return false;
         }
 

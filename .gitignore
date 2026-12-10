@@ -6,7 +6,6 @@
 /.vscode
 atlassian*
 /.idea
-/.gitattributes
 /.grunt
 /.php_cs
 /.php_cs.cache

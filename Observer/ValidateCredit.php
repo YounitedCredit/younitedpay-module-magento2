@@ -26,11 +26,13 @@ use Magento\Framework\Exception\LocalizedException;
 use Magento\Framework\Message\ManagerInterface;
 use Magento\Framework\Stdlib\DateTime\DateTime;
 use Magento\Sales\Api\Data\OrderPaymentInterface;
+use Magento\Sales\Api\OrderPaymentRepositoryInterface;
 use Magento\Store\Model\ScopeInterface;
 use YounitedCredit\YounitedPay\Helper\Config;
 use YounitedCredit\YounitedPay\Helper\Maturity;
 use YounitedCredit\YounitedPay\Helper\YounitedClient;
 use YounitedCredit\YounitedPay\Model\Logger\YounitedLogger;
+use YounitedCredit\YounitedPay\Model\V2\PaymentApi;
 use YounitedCredit\YounitedPay\Observer\RequestHandler;
 use YounitedPaySDK\Model\ActivateContract;
 use YounitedPaySDK\Model\ConfirmContract;
@@ -45,6 +47,16 @@ class ValidateCredit extends RequestHandler
     protected $scopeConfig;
 
     /**
+     * @var OrderPaymentRepositoryInterface
+     */
+    private $paymentRepository;
+
+    /**
+     * @var PaymentApi
+     */
+    private $paymentApi;
+
+    /**
      * ValidateCredit constructor.
      *
      * @param Maturity $maturityHelper
@@ -53,6 +65,8 @@ class ValidateCredit extends RequestHandler
      * @param YounitedLogger $logger
      * @param YounitedClient $client
      * @param ScopeConfigInterface $scopeConfig
+     * @param OrderPaymentRepositoryInterface $paymentRepository
+     * @param PaymentApi $paymentApi
      */
     public function __construct(
         Maturity $maturityHelper,
@@ -60,86 +74,172 @@ class ValidateCredit extends RequestHandler
         ManagerInterface $messageManager,
         YounitedLogger $logger,
         YounitedClient $client,
-        ScopeConfigInterface $scopeConfig
+        ScopeConfigInterface $scopeConfig,
+        OrderPaymentRepositoryInterface $paymentRepository,
+        PaymentApi $paymentApi
     ) {
+        $this->paymentApi = $paymentApi;
         parent::__construct($maturityHelper, $date, $messageManager, $logger, $client);
 
         $this->scopeConfig = $scopeConfig;
+        $this->paymentRepository = $paymentRepository;
     }
 
     /**
-     * Execute method
+     * Confirm / activate the contract once the order save is committed
+     *
+     * Runs after the DB transaction so that no remote call is made while order rows are locked.
+     * A failed call leaves the contract status unchanged: the reconciliation cron retries it.
      *
      * @param Observer $observer
+     *
+     * @return $this
      */
     public function execute(Observer $observer)
     {
         /** @var \Magento\Sales\Model\Order $order */
         $order = $observer->getEvent()->getOrder();
-        $storeId = $order->getStoreId();
-        $triggerStatus = $this->scopeConfig->getValue(
-            Config::XML_PATH_TRIGGER_STATUS,
-            ScopeInterface::SCOPE_STORE,
-            $storeId
-        );
-        $triggerStatus = explode(',', $triggerStatus);
-
-        if (!$order instanceof \Magento\Framework\Model\AbstractModel) {
+        if (!$order instanceof \Magento\Sales\Model\Order || $order->getDisableYounitedCall()) {
             return $this;
         }
 
-        if ($order->getDisableYounitedCall()) {
-            return $this;
+        try {
+            $this->synchronize($order, true);
+        } catch (\Exception $e) {
+            $this->logger->critical(
+                '[younited pay] contract update failed for order ' . $order->getIncrementId(),
+                ['exception' => $e]
+            );
         }
 
+        return $this;
+    }
+
+    /**
+     * Send the contract confirmation / activation the order state calls for
+     *
+     * @param \Magento\Sales\Model\Order $order
+     * @param bool $interactive whether admin messages may be shown (false from cron)
+     *
+     * @return bool false when a Younited call failed
+     */
+    public function synchronize(\Magento\Sales\Model\Order $order, bool $interactive = false): bool
+    {
         $payment = $order->getPayment();
         if (!$payment instanceof DataObject && !$payment instanceof OrderPaymentInterface) {
-            return $this;
+            return true;
         }
 
         if ($payment->getMethod() != 'younited') {
-            return $this;
+            return true;
         }
 
         $informations = $payment->getAdditionalInformation();
+        if (empty($informations['Payment ID']) || !isset($informations['Payment Status'])) {
+            // No Younited contract was initialised for this order: nothing to confirm or activate
+            return true;
+        }
+
+        $initialInformations = $informations;
+        $success = true;
+        $triggerStatus = explode(',', (string) $this->scopeConfig->getValue(
+            Config::XML_PATH_TRIGGER_STATUS,
+            ScopeInterface::SCOPE_STORE,
+            $order->getStoreId()
+        ));
+
+        if (PaymentApi::isV2Payment($informations)) {
+            return $this->executePayment($order, $payment, $informations, $triggerStatus, $interactive);
+        }
 
         if ($order->getState() == 'processing'
             && $informations['Payment Status'] == Config::CREDIT_STATUS_TO_CONFIRME) {
-            $this->checkInfos($informations);
             $request = new ConfirmContractRequest();
             $body = new ConfirmContract();
             $body->setMerchantOrderId($order->getIncrementId());
 
-            $informations = $this->sendRequest(
+            $result = $this->sendRequest(
                 $body,
                 $request,
                 $informations,
-                $order->getStoreId(),
+                (int) $order->getStoreId(),
                 Config::CREDIT_STATUS_CONFIRMED
             );
+            if ($result === false) {
+                $success = false;
+            } else {
+                $informations = $result;
+            }
         }
 
-        if (in_array($order->getStatus(), $triggerStatus) &&
-            $informations['Payment Status'] == Config::CREDIT_STATUS_CONFIRMED) {
-            $this->checkInfos($informations);
+        if ($success && in_array($order->getStatus(), $triggerStatus) &&
+            ($informations['Payment Status'] ?? null) == Config::CREDIT_STATUS_CONFIRMED) {
             $request = new ActivateContractRequest();
             $body = new ActivateContract();
 
-            $informations = $this->sendRequest(
+            $result = $this->sendRequest(
                 $body,
                 $request,
                 $informations,
-                $order->getStoreId(),
+                (int) $order->getStoreId(),
                 Config::CREDIT_STATUS_ACTIVATED,
-                'Younited Credit activation failed.'
+                $interactive ? 'Younited Credit activation failed.' : ''
             );
+            if ($result === false) {
+                $success = false;
+            } else {
+                $informations = $result;
+            }
         }
 
-        if ($informations) {
-            $order->getPayment()->setAdditionalInformation($informations);
+        if ($informations !== $initialInformations) {
+            // The order is already saved: only the payment holding the contract status is persisted
+            $payment->setAdditionalInformation($informations);
+            $this->paymentRepository->save($payment);
         }
 
-        return $this;
+        return $success;
+    }
+
+    /**
+     * Execute an accepted payment once the order reaches a trigger status
+     *
+     * There is no confirmation step with the payments API: an accepted payment ("Confirmed" once
+     * the order is invoiced) is only executed.
+     *
+     * @param \Magento\Sales\Model\Order $order
+     * @param OrderPaymentInterface|DataObject $payment
+     * @param array $informations
+     * @param string[] $triggerStatus
+     * @param bool $interactive
+     *
+     * @return bool false when the Younited call failed
+     */
+    private function executePayment($order, $payment, array $informations, array $triggerStatus, bool $interactive)
+    {
+        if (!in_array($order->getStatus(), $triggerStatus)
+            || ($informations['Payment Status'] ?? null) !== Config::CREDIT_STATUS_CONFIRMED
+        ) {
+            return true;
+        }
+
+        if (!$this->paymentApi->execute((string) $informations['Payment ID'], (int) $order->getStoreId())) {
+            if ($interactive) {
+                $this->messageManager->addErrorMessage(__('Younited Pay: the payment could not be executed.'
+                    . ' It will be retried automatically.'));
+            }
+            return false;
+        }
+
+        $informations['Payment Status'] = Config::CREDIT_STATUS_ACTIVATED;
+        $informations['Payment Status updated on'] = $this->date->date();
+        $payment->setAdditionalInformation($informations);
+        $this->paymentRepository->save($payment);
+        if ($interactive) {
+            $this->messageManager->addSuccessMessage(__('Younited Pay payment executed.'));
+        }
+
+        return true;
     }
 
     /**

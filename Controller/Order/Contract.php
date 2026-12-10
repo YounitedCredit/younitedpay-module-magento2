@@ -24,7 +24,10 @@ use Magento\Customer\Api\CustomerRepositoryInterface;
 use Magento\Framework\UrlInterface;
 use Magento\Store\Model\Information;
 use YounitedCredit\YounitedPay\Helper\Config;
-Use YounitedCredit\YounitedPay\Helper\YounitedClient;
+use YounitedCredit\YounitedPay\Helper\YounitedClient;
+use YounitedCredit\YounitedPay\Model\OrderGuard;
+use YounitedCredit\YounitedPay\Model\ReturnToken;
+use YounitedPaySDK\Adapter\PostPaymentAdapter;
 use YounitedPaySDK\Model\Address;
 use YounitedPaySDK\Model\Basket;
 use YounitedPaySDK\Model\BasketItem;
@@ -32,7 +35,10 @@ use YounitedPaySDK\Model\InitializeContract;
 use YounitedPaySDK\Model\MerchantOrderContext;
 use YounitedPaySDK\Model\MerchantUrls;
 use YounitedPaySDK\Model\PersonalInformation;
+use YounitedPaySDK\Model\NewAPI\CustomExperience;
+use YounitedPaySDK\Model\NewAPI\TechnicalInformation;
 use YounitedPaySDK\Request\InitializeContractRequest;
+use YounitedCredit\YounitedPay\Model\V2\PaymentApi;
 
 class Contract extends \Magento\Checkout\Controller\Onepage
 {
@@ -87,6 +93,51 @@ class Contract extends \Magento\Checkout\Controller\Onepage
     private $client;
 
     /**
+     * @var OrderGuard
+     */
+    private $orderGuard;
+
+    /**
+     * @var ReturnToken
+     */
+    private $returnToken;
+
+    /**
+     * @var string
+     */
+    private $totalAmount;
+
+
+    /**
+     * @var int
+     */
+    private $maturity;
+
+    /**
+     * Checkout session key holding the contract started by the customer
+     */
+    private const SESSION_CONTRACT_KEY = 'younited_pay_contract';
+
+    /**
+     * Calling codes of the countries where Younited Pay is offered (and neighbours)
+     */
+    private const COUNTRY_CALLING_CODES = [
+        'FR' => '33',
+        'ES' => '34',
+        'IT' => '39',
+        'BE' => '32',
+        'DE' => '49',
+        'NL' => '31',
+        'LU' => '352',
+        'PT' => '351',
+    ];
+
+    /**
+     * Countries whose national numbers start with a trunk prefix "0" dropped in international format
+     */
+    private const TRUNK_PREFIX_COUNTRIES = ['FR', 'BE', 'DE', 'NL'];
+
+    /**
      * Contract constructor.
      *
      * @param \Magento\Framework\App\Action\Context $context
@@ -112,6 +163,8 @@ class Contract extends \Magento\Checkout\Controller\Onepage
      * @param \Magento\Framework\App\ProductMetadataInterface $productMetadata
      * @param \YounitedCredit\YounitedPay\Model\Logger\YounitedLogger $logger
      * @param YounitedClient $client
+     * @param OrderGuard $orderGuard
+     * @param ReturnToken $returnToken
      */
     public function __construct(
         \Magento\Framework\App\Action\Context $context,
@@ -136,8 +189,12 @@ class Contract extends \Magento\Checkout\Controller\Onepage
         UrlInterface $urlBuilder,
         \Magento\Framework\App\ProductMetadataInterface $productMetadata,
         \YounitedCredit\YounitedPay\Model\Logger\YounitedLogger $logger,
-        YounitedClient $client
+        YounitedClient $client,
+        OrderGuard $orderGuard,
+        ReturnToken $returnToken
     ) {
+        $this->orderGuard = $orderGuard;
+        $this->returnToken = $returnToken;
         $this->orderRepository = $orderRepository;
         $this->maturityHelper = $maturityHelper;
         $this->orderManagement = $orderManagement;
@@ -181,24 +238,40 @@ class Contract extends \Magento\Checkout\Controller\Onepage
         $orderId = $session->getLastOrderId();
         $order = $this->orderRepository->get($orderId);
 
+        // Only a Younited order still waiting for its payment may start a contract
+        if (!$this->orderGuard->canProcessPayment($order)) {
+            $this->logger->warning(
+                '[younited pay] contract start refused for order ' . $order->getIncrementId()
+                . ' (payment method or state not eligible)'
+            );
+            $this->messageManager->addErrorMessage(__('Payment could not be started. Please try again later.'));
+
+            return $this->resultRedirectFactory->create()->setPath('checkout/cart');
+        }
+
+        // A contract already started for this order is never replaced: the customer may have signed it
+        $informations = $order->getPayment()->getAdditionalInformation();
+        if (!empty($informations['Payment ID'])
+            && ($informations['Payment Status'] ?? null) === Config::CREDIT_STATUS_TO_CONFIRME) {
+            return $this->redirectToExistingContract($order, (string) $informations['Payment ID']);
+        }
+
         $items = [];
-        $simplePrice = 0;
-        foreach ($order->getItems() as $item) {
-
-            $apiItem = new BasketItem();
-            $qty = $item->getQtyOrdered();
-
-            if ($simplePrice) {
-                $price = $simplePrice;
-                $simplePrice = 0;
-            } else {
-                $price = round($item->getPriceInclTax(), 2);
-            }
-
-            if ($item->getProductType() == 'configurable') {
-                $simplePrice = $price;
+        foreach ($order->getAllItems() as $item) {
+            // Each product is sent once: through its parent, or through its children when the
+            // parent price is calculated from them (dynamic bundle)
+            $parentItem = $item->getParentItem();
+            if ($parentItem) {
+                if (!$parentItem->isChildrenCalculated()) {
+                    continue;
+                }
+            } elseif ($item->isChildrenCalculated()) {
                 continue;
             }
+
+            $apiItem = new BasketItem();
+            $qty = (float) $item->getQtyOrdered();
+            $price = round((float) $item->getPriceInclTax(), 2);
 
             if ((int)$qty == $qty) {
                 // Quantity is an integer
@@ -231,8 +304,9 @@ class Contract extends \Magento\Checkout\Controller\Onepage
         // $context->setShopCode(null);
 
         $merchantUrls = new MerchantUrls();
-        $merchantUrls->setOnApplicationFailedRedirectUrl($this->getContractUrl('failed'));
-        $merchantUrls->setOnApplicationSucceededRedirectUrl($this->getContractUrl('success'));
+        $returnParams = [ReturnToken::PARAM => $this->returnToken->generate($order)];
+        $merchantUrls->setOnApplicationFailedRedirectUrl($this->getContractUrl('failed', $returnParams));
+        $merchantUrls->setOnApplicationSucceededRedirectUrl($this->getContractUrl('success', $returnParams));
         $merchantUrls->setOnGrantedWebhookUrl(
             $this->getContractUrl('success', ['order' => $orderId])
         );
@@ -244,23 +318,25 @@ class Contract extends \Magento\Checkout\Controller\Onepage
         );
 
         $address = $order->getBillingAddress();
-        $phoneNumber = $address->getTelephone();
-        $isInternationalPhone = $this->checkIfInternationalPhone($address->getTelephone());
-        if ($isInternationalPhone !== true) {
-            $phoneNumber = '';
+        $phoneNumber = $this->normalizePhone((string) $address->getTelephone(), (string) $address->getCountryId());
+        if ($phoneNumber === '') {
+            // Younited asks the customer for the phone number when none is sent
+            $this->logger->log(
+                '[younited pay] phone number of order ' . $order->getIncrementId() . ' not in a usable format'
+            );
         }
 
         $street = implode(', ', $order->getBillingAddress()->getStreet());
-        
+
         $additionalAdress = '';
-        if (mb_strlen($street) > 38) {
-            $additionalAdress = substr($street, 38) . ' ';
-            $street = substr($street, 0, 38);
+        if (mb_strlen($street, 'UTF-8') > 38) {
+            $additionalAdress = mb_substr($street, 38, null, 'UTF-8') . ' ';
+            $street = mb_substr($street, 0, 38, 'UTF-8');
         }
 
         $additionalAdress .= $address->getCompany();
-        if (mb_strlen($additionalAdress) > 38) {
-            $additionalAdress = substr($additionalAdress, 0, 38);
+        if (mb_strlen($additionalAdress, 'UTF-8') > 38) {
+            $additionalAdress = mb_substr($additionalAdress, 0, 38, 'UTF-8');
         }
 
         $customerAddress = new Address();
@@ -289,20 +365,26 @@ class Contract extends \Magento\Checkout\Controller\Onepage
         $body->setMerchantUrls($merchantUrls);
         $body->setPersonalInformation($customerInfo);
         $allowedMaturities = $this->maturityHelper->getConfigValue(round($order->getGrandTotal(), 2), $order->getStoreId());
-        $selectedMaturity = $this->getRequest()->getParam('maturity');
-        if (isset($allowedMaturities[$selectedMaturity]) === false) {
+        $this->maturity = (int) $this->getRequest()->getParam('maturity');
+        if (isset($allowedMaturities[$this->maturity]) === false) {
             return $this->redirectOnError($order, __('Selected maturity is not allowed for this order'));
         }
-        $body->setRequestedMaturity((int) $selectedMaturity);
+        $body->setRequestedMaturity((int) $this->maturity);
 
         $credentials = $this->maturityHelper->getApiCredentials($storeCode);
         $request = (new InitializeContractRequest());
         $request = $request->setModel($body);
+        $this->logger->log('[younited pay] Create payment for order ' . $order->getIncrementId());
+
+        $webhookUrl = $this->getContractUrl('notification', ['order' => $orderId]);
+        $redirectUrl = $this->getContractUrl('validation', array_merge(['order' => $orderId], $returnParams));
+        $this->totalAmount = round($order->getGrandTotal(), 2);
+
+        $request = $this->convertOldRequest($request, $credentials['shopCode'], $webhookUrl, $redirectUrl);
 
         if ($credentials['mode'] == 'dev') {
             $request = $request->enableSandbox();
         }
-        $this->logger->log('[younited pay] Body contract' . json_encode($body->jsonSerialize()));
 
         try {
             $response = $client->setCredential(
@@ -311,34 +393,58 @@ class Contract extends \Magento\Checkout\Controller\Onepage
             )->sendRequest($request);
 
             if ($response->getStatusCode() !== 200) {
-                $this->logger->debug('[younited pay] Response contract' . json_encode($response));
-                $this->logger->debug('[younited pay] Response content' . json_encode($response->getModel()));
-                return $this->redirectOnError($order, __(
-                    'Cannot contact Younited Credit API. Status code: %1 - %2.',
-                    $response->getStatusCode(),
-                    $response->getReasonPhrase()
+                $this->logger->warning(sprintf(
+                    '[younited pay] Initialize contract failed for order %s - status code: %s',
+                    $order->getIncrementId(),
+                    $response->getStatusCode()
                 ));
+                return $this->redirectOnError($order, __('Payment could not be started. Please try again later.'));
             }
         } catch (\Exception $e) {
-            $this->logger->critical('Younited API Error', ['exception' => $e]);
-            return $this->redirectOnError($order, __($e->getMessage()));
+            $this->logger->critical(
+                '[younited pay] Initialize contract error for order ' . $order->getIncrementId(),
+                ['exception' => $e]
+            );
+            return $this->redirectOnError($order, __('Payment could not be started. Please try again later.'));
         }
 
         /** @var \YounitedPaySDK\Model\ArrayCollection $result */
         $result = $response->getModel()->getArrayCopy();
-        if (!isset($result["contractReference"]) || !isset($result["redirectUrl"])) {
-            return $this->redirectOnError($order, __('Younited API returns an invalid response.'));
+        if (!isset($result["paymentId"]) || !isset($result["paymentLink"])) {
+            $this->logger->warning(
+                '[younited pay] Create payment for order ' . $order->getIncrementId()
+                . ' - response without payment id or payment link'
+            );
+            return $this->redirectOnError($order, __('Payment could not be started. Please try again later.'));
+        }
+
+        $paymentApiResponse = $this->maturityHelper->getApiPaymentById($result["paymentId"], $storeCode);
+
+        $contractRef = null;
+        if (isset($paymentApiResponse['personalLoanPaymentDetails']['loanReference'])) {
+            $contractRef = $paymentApiResponse['personalLoanPaymentDetails']['loanReference'];
+        }
+        if (isset($paymentApiResponse['splitPaymentDetails']['loanReference'])) {
+            $contractRef = $paymentApiResponse['splitPaymentDetails']['loanReference'];
         }
 
         $date = $this->date->date();
         $informations = $order->getPayment()->getAdditionalInformation();
-        $informations['Payment ID'] = $result["contractReference"];
+        $informations['Payment ID'] = $result["paymentId"];
+        $informations['Contract Reference'] = $contractRef;
+        $informations['API Version'] = PaymentApi::API_VERSION;
         $informations['Payment Status'] = Config::CREDIT_STATUS_TO_CONFIRME;
-        $informations['Maturity'] = $selectedMaturity;
+        $informations['Maturity'] = $this->maturity;
         $informations['Payment Date'] = $date;
         $informations['Payment Status updated on'] = $date;
 
         $order->getPayment()->setAdditionalInformation($informations)->save();
+        // Lets the customer come back to this contract instead of starting a new one
+        $session->setData(self::SESSION_CONTRACT_KEY, [
+            'order_id' => (int) $order->getEntityId(),
+            'reference' => (string) $result["paymentId"],
+            'url' => (string) $result["paymentLink"],
+        ]);
 
         $order
             ->addStatusHistoryComment(
@@ -352,7 +458,29 @@ class Contract extends \Magento\Checkout\Controller\Onepage
 
         return $this->resultRedirectFactory->create()
             ->setRefererUrl($this->urlBuilder->getUrl('younited/contract/cancel'))
-            ->setUrl($result["redirectUrl"]);
+            ->setUrl($result["paymentLink"]);
+    }
+
+    private function convertOldRequest($oldRequest, $shopCode, $webhookUrl, $redirectUrl, $apiVersion = '2025-01-01')
+    {
+        $technicalInformation = (new TechnicalInformation())
+            ->setWebhookNotificationUrl($webhookUrl)
+            ->setApiVersion($apiVersion);
+
+        $customExperience = (new CustomExperience())
+            ->setCustomerRedirectUrl($redirectUrl);
+
+        /** @var PostPaymentsRequest $adapter */
+        $adapter = (new PostPaymentAdapter())
+            ->setShopCode($shopCode)
+            ->setType('PersonalLoan')
+            ->setInstallmentCount($this->maturity)
+            ->setPurchaseAmount($this->totalAmount)
+            ->setTechnicalInformation($technicalInformation)
+            ->setCustomExperience($customExperience)
+            ->convertInitializeContract($oldRequest);
+
+        return $adapter;
     }
 
     /**
@@ -366,17 +494,37 @@ class Contract extends \Magento\Checkout\Controller\Onepage
      */
     public function getContractUrl($controller, $params = [])
     {
-        if ($controller == 'webhook') {
-            if (version_compare($this->productMetadata->getVersion(), "2.3.0", '<')) {
-                $controller = 'webhookold';
-            }
-        }
-        if ($controller == 'success') {
-            if (version_compare($this->productMetadata->getVersion(), "2.3.0", '<')) {
-                $controller = 'successold';
-            }
-        }
         return $this->maturityHelper->getStore()->getUrl('younited/contract/' . $controller, $params);
+    }
+
+    /**
+     * Send the customer back to the contract already started for the order
+     *
+     * @param \Magento\Sales\Api\Data\OrderInterface $order
+     * @param string $contractReference
+     *
+     * @return \Magento\Framework\Controller\Result\Redirect
+     */
+    private function redirectToExistingContract(\Magento\Sales\Api\Data\OrderInterface $order, string $contractReference)
+    {
+        $stored = $this->getOnepage()->getCheckout()->getData(self::SESSION_CONTRACT_KEY);
+        if (is_array($stored)
+            && (int) ($stored['order_id'] ?? 0) === (int) $order->getEntityId()
+            && ($stored['reference'] ?? null) === $contractReference
+            && !empty($stored['url'])
+        ) {
+            return $this->resultRedirectFactory->create()->setUrl($stored['url']);
+        }
+
+        $this->logger->warning(
+            '[younited pay] contract start refused for order ' . $order->getIncrementId()
+            . ' - contract ' . $contractReference . ' already started'
+        );
+        $this->messageManager->addErrorMessage(
+            __('A Younited Pay payment is already in progress for this order.')
+        );
+
+        return $this->resultRedirectFactory->create()->setPath('checkout/cart');
     }
 
     /**
@@ -405,29 +553,31 @@ class Contract extends \Magento\Checkout\Controller\Onepage
         return $this->resultRedirectFactory->create()->setPath('checkout/cart');
     }
 
-    /** 
-     * Check if phone number of billing address is in expected format
-    */
-    private function checkIfInternationalPhone(string $phone)
+    /**
+     * Billing phone number in international (E.164) format, or an empty string when it cannot be used
+     *
+     * National numbers are converted with the calling code of the billing country.
+     *
+     * @param string $phone
+     * @param string $countryId
+     *
+     * @return string
+     */
+    private function normalizePhone(string $phone, string $countryId)
     {
-        $defaultPhoneAreaCode = '+33';
-        $countryCode = $this->scopeConfig->getValue(
-            'general/country/default',
-            \Magento\Store\Model\ScopeInterface::SCOPE_STORE
-        );
-        $phoneError = __('Cell Phone number is not french and in international format (+33XXXXXXXXX). Please update your phone number of your address and try again.');
-        if (strtoupper($countryCode) === 'ES') {
-            $defaultPhoneAreaCode = '+34';
-            $phoneError = __('Cell Phone number is not spanish and in international format (+34XXXXXXXXX). Please update your phone number of your address and try again.');
-        }
-        $this->isPhoneError = false;
-        if (substr($phone, 0, 3) !== $defaultPhoneAreaCode) {
-            return false;
-        }
-        if (!preg_match('/^\+\d{11,14}$/', $phone)) {
-            return false;
+        $phone = (string) preg_replace('/[\s.\-()\/]/', '', $phone);
+        if (strpos($phone, '00') === 0) {
+            $phone = '+' . substr($phone, 2);
         }
 
-        return true;
+        $countryId = strtoupper($countryId);
+        if ($phone !== '' && $phone[0] !== '+' && isset(self::COUNTRY_CALLING_CODES[$countryId])) {
+            if (in_array($countryId, self::TRUNK_PREFIX_COUNTRIES, true) && $phone[0] === '0') {
+                $phone = substr($phone, 1);
+            }
+            $phone = '+' . self::COUNTRY_CALLING_CODES[$countryId] . $phone;
+        }
+
+        return preg_match('/^\+[1-9]\d{7,14}$/', $phone) ? $phone : '';
     }
 }

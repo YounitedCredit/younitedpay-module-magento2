@@ -19,9 +19,7 @@
 
 namespace YounitedCredit\YounitedPay\Observer;
 
-use Magento\Framework\App\Cache\Frontend\Pool;
 use Magento\Framework\App\Cache\TypeListInterface;
-use Magento\Framework\Encryption\EncryptorInterface;
 use YounitedCredit\YounitedPay\Model\Cache\YounitedCache;
 use YounitedCredit\YounitedPay\Model\Logger\YounitedLogger;
 
@@ -33,60 +31,33 @@ class ObserverConfig
     protected $cacheTypeList;
 
     /**
-     * @var Pool
-     */
-    protected $cacheFrontendPool;
-
-    /**
      * @var YounitedLogger
      */
     private $logger;
 
     /**
-     * @var EncryptorInterface
+     * @param TypeListInterface $cacheTypeList
+     * @param YounitedLogger $logger
      */
-    private $encryptor;
-
     public function __construct(
         TypeListInterface $cacheTypeList,
-        Pool $cacheFrontendPool,
-        YounitedLogger $logger,
-        EncryptorInterface $encryptor
+        YounitedLogger $logger
     ) {
         $this->cacheTypeList = $cacheTypeList;
-        $this->cacheFrontendPool = $cacheFrontendPool;
         $this->logger = $logger;
-        $this->encryptor = $encryptor;
     }
 
     /**
-     * Prevent sensitive data to be saved again if not updated
+     * Clean the Younited Pay cache once the module configuration is saved
+     *
+     * Secret fields keep their stored value through the Encrypted backend model when
+     * the obscured placeholder is submitted, so nothing has to be filtered here.
      *
      * @param \Magento\Config\Model\Config $subject
+     * @param \Closure $proceed
      *
-     * @return void
+     * @return mixed
      */
-    public function beforeSave(
-        \Magento\Config\Model\Config $subject
-    ) {
-        $data = $subject->getData();
-
-        $pathTocheck = [
-            'client_secret',
-            'client_secret_production',
-            'secret_webhook',
-            'secret_webhook_production',
-        ];
-
-        foreach ($pathTocheck as $onePath) {
-            // If saved previously and not changed (crypted in database)
-            if (isset($data[$onePath]) && strpos($data[$onePath], '****') !== false) {
-                unset($data[$onePath]);
-            }
-        }
-        $subject->setData($data);
-    }
-
     public function aroundSave(
         \Magento\Config\Model\Config $subject,
         \Closure $proceed
@@ -97,19 +68,12 @@ class ObserverConfig
             return $proceed();
         }
 
-        $this->logger->log('Clearing cache configuration saved.');
-        $_types = [
-            strtolower(YounitedCache::CACHE_TAG),
-        ];
+        $result = $proceed();
 
-        foreach ($_types as $type) {
-            $this->cacheTypeList->cleanType($type);
-        }
+        // Only the module cache depends on this configuration (offers, tokens)
+        $this->logger->log('Clearing Younited Pay cache after configuration save.');
+        $this->cacheTypeList->cleanType(strtolower(YounitedCache::CACHE_TAG));
 
-        foreach ($this->cacheFrontendPool as $cacheFrontend) {
-            $cacheFrontend->getBackend()->clean();
-        }
-
-        return $proceed();
+        return $result;
     }
 }

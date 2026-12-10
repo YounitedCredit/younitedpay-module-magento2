@@ -66,7 +66,9 @@ class YounitedLogger
 
     public function debug($message)
     {
-        $this->logger->debug($message);
+        if ($this->debugAPI === true) {
+            $this->logger->debug($message);
+        }
     }
 
     public function critical($message, array $context = [])

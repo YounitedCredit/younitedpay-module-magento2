@@ -27,8 +27,10 @@ use Magento\Store\Model\ScopeInterface;
 use Magento\Store\Model\Store;
 Use YounitedCredit\YounitedPay\Helper\YounitedClient;
 use YounitedCredit\YounitedPay\Model\YounitedCacheHandler;
-use YounitedPaySDK\Model\BestPrice;
-use YounitedPaySDK\Request\BestPriceRequest;
+use YounitedPaySDK\Model\NewAPI\Request\GetOffers;
+use YounitedPaySDK\Model\NewAPI\Request\GetPayment;
+use YounitedPaySDK\Request\NewAPI\GetPaymentOptionsRequest;
+use YounitedPaySDK\Request\NewAPI\GetPaymentRequest;
 
 class Maturity
 {
@@ -268,7 +270,8 @@ class Maturity
      */
     public function getConfigValue($productPrice, $store)
     {
-        if (!isset($this->maturityCache[$store])) {
+        $cacheKey = (string) $store;
+        if (!isset($this->maturityCache[$cacheKey])) {
             $value = $this->scopeConfig->getValue(
                 \YounitedCredit\YounitedPay\Helper\Config::XML_PATH_MATURITIES,
                 \Magento\Store\Model\ScopeInterface::SCOPE_STORE,
@@ -278,22 +281,24 @@ class Maturity
             if ($this->isEncodedArrayFieldValue($value)) {
                 $value = $this->decodeArrayFieldValue($value);
             }
-
-            $result = [];
-            foreach ($value as $installment => $amount) {
-                $amount['min'] = $this->fixAmount($amount['min']);
-                $amount['max'] = $this->fixAmount($amount['max']);
-                if ($productPrice < $amount['min'] || $productPrice > $amount['max']) {
-                    continue;
-                }
-                $result[$installment] = [
-                    'min' => $amount['min'],
-                    'max' => $amount['max']
-                ];
-            }
-            $this->maturityCache[$store] = $result;
+            $this->maturityCache[$cacheKey] = is_array($value) ? $value : [];
         }
-        return $this->maturityCache[$store];
+
+        // The configuration is cached per store; the amount filter is applied on every call
+        $result = [];
+        foreach ($this->maturityCache[$cacheKey] as $installment => $amount) {
+            $amount['min'] = $this->fixAmount($amount['min']);
+            $amount['max'] = $this->fixAmount($amount['max']);
+            if ($productPrice < $amount['min'] || $productPrice > $amount['max']) {
+                continue;
+            }
+            $result[$installment] = [
+                'min' => $amount['min'],
+                'max' => $amount['max']
+            ];
+        }
+
+        return $result;
     }
 
     /**
@@ -383,9 +388,15 @@ class Maturity
             $scope
         );
 
+        $shopCode = $this->getConfig(
+            Config::XML_PATH_API_SHOP_CODE . $production,
+            $storeId,
+            $scope
+        );
+
         if (!$clientId || !$clientSecret) {
             $this->logger->warning(__('Please check your Magento configuration client_id'
-                . ' and client_secret to enable Younited Credit.'));            
+                . ' and client_secret to enable Younited Credit.'));
 
             return false;
         }
@@ -395,6 +406,7 @@ class Maturity
             'clientId' => $clientId,
             'clientSecret' => $clientSecret,
             'webHookSecret' => $webHookSecret,
+            'shopCode' => $shopCode,
         ];
     }
 
@@ -416,7 +428,18 @@ class Maturity
         }
         $storeLocale = strstr($this->localeResolver->getLocale(), '_', true) ?? 'fr_Fallback';
 
-        $cacheKey = $credentials['mode'] . '_' . $credentials['clientId'] . '_' . (string) $price;
+        if ($price === null || !is_finite((float) $price) || (float) $price <= 1) {
+            return $maturities;
+        }
+        $price = round((float) $price, 2);
+
+        // No API call (and no cache entry) for an amount outside every configured maturity range
+        $maturityConfig = $this->getConfigValue($price, $storeId);
+        if (empty($maturityConfig)) {
+            return $maturities;
+        }
+
+        $cacheKey = $credentials['mode'] . '_' . $credentials['clientId'] . '_' . number_format($price, 2, '.', '');
         $cacheOffers = $this->cacheHandler->getCache($cacheKey, 'offers');
         if (empty($cacheOffers) === false) {
             $this->logger->log('Retrieving cache offers for key ' . $cacheKey);
@@ -434,13 +457,28 @@ class Maturity
             return $maturities;
         }
 
+        if (empty($credentials['shopCode'])) {
+            $this->logger->warning(__('Shop code is not configured for Younited Credit with shop N°' . $storeId));
+            return $maturities;
+        }
+
         $client = $this->client;
-        $body = new BestPrice();
-        $body->setBorrowedAmount($price);
+        $body = (new GetOffers())->setShopCode($credentials['shopCode'])->setAmount($price);
+
+        $configuredMaturities = $this->getConfigValue($price, $storeId);
+        $this->logger->log('Retrieving configured maturities for shop ' . $storeId . ' and price ' . $price);
+        $this->logger->log('Configured maturities: ' . print_r($configuredMaturities, true));
+        $maturitiesArray = array_keys($configuredMaturities);
+        if (empty($maturitiesArray) === true || is_array($maturitiesArray) === false) {
+            $this->logger->log(__('No maturities configured for shop ' . $storeId));
+            return $maturities;
+        }
+        $this->logger->log(__('Setting maturity list: ' . implode(',', $maturitiesArray)));
+        $body->setMaturityList(implode(',', $maturitiesArray));
 
         $request = ($credentials['mode'] === 'dev')
-            ? (new BestPriceRequest())->enableSandbox()->setModel($body)
-            : (new BestPriceRequest())->setModel($body);
+            ? (new GetPaymentOptionsRequest())->enableSandbox()->setModel($body)
+            : (new GetPaymentOptionsRequest())->setModel($body);
 
         try {
             $response = $client->setCredential(
@@ -453,15 +491,13 @@ class Maturity
                     'Cannot contact Younited Credit API. Status code: %1 - %2.',
                     $response->getStatusCode(),
                     $response->getReasonPhrase()
-                ));          
+                ));
                 return [];
             }
         } catch (\Exception $e) {
             $this->logger->debug('Exception: ' . $e->getMessage() . $e->getFile() . ':' . $e->getLine() . $e->getTraceAsString());
             return [];
         }
-
-        $maturityConfig = $this->getConfigValue($price, $storeId);
 
         /** @var \YounitedPaySDK\Model\OfferItem $offers */
         foreach ($response->getModel() as $offers) {
@@ -471,8 +507,8 @@ class Maturity
 
             $maturity = $maturityConfig[$offers->getMaturityInMonths()];
             $maturity['requestedAmount'] = $this->formatPrice($offers->getRequestedAmount());
-            $maturity['annualPercentageRate'] = $this->formatPrice($offers->getAnnualPercentageRate() * 100, 2);
-            $maturity['annualDebitRate'] = $this->formatPrice($offers->getAnnualDebitRate() * 100, 2);
+            $maturity['annualPercentageRate'] = $this->formatPrice($offers->getAnnualPercentageRate(), 2);
+            $maturity['annualDebitRate'] = $this->formatPrice($offers->getAnnualDebitRate(), 2);
             $maturity['monthlyInstallmentAmount'] = $this->formatPrice($offers->getMonthlyInstallmentAmount());
             $maturity['creditTotalAmount'] = $this->formatPrice($offers->getCreditTotalAmount());
             $maturity['interestsTotalAmount'] = $this->formatPrice($offers->getInterestsTotalAmount());
@@ -489,6 +525,51 @@ class Maturity
         }
 
         return $maturities;
+    }
+
+    public function getApiPaymentById($paymentId, $storeId)
+    {
+        $credentials = $this->getApiCredentials($storeId);
+
+        if ($credentials === false) {
+            return false;
+        }
+
+        $client = $this->client;
+
+        $body = (new GetPayment())->setId($paymentId);
+
+        $request = ($credentials['mode'] === 'dev')
+            ? (new GetPaymentRequest())->enableSandbox()->setModel($body)
+            : (new GetPaymentRequest())->setModel($body);
+
+        try {
+            $response = $client->setCredential(
+                $credentials['clientId'],
+                $credentials['clientSecret']
+            )->sendRequest($request);
+
+            if ($response->getStatusCode() !== 200) {
+                $this->logger->warning(__(
+                    'Cannot contact Younited Credit API. Status code: %1 - %2.',
+                    $response->getStatusCode(),
+                    $response->getReasonPhrase()
+                ));
+                return false;
+            }
+        } catch (\Exception $e) {
+            $this->logger->critical('[younited pay] GetPayment error', ['exception' => $e]);
+            return false;
+        }
+
+        // GET /payments/{id} returns the payment itself
+        $payment = json_decode((string) $response->getBody(), true);
+        if (!is_array($payment) || !isset($payment['id'])) {
+            return false;
+        }
+        $payment['apiVersion'] = $request->getApiVersion();
+
+        return $payment;
     }
 
     /**

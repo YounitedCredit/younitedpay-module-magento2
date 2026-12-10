@@ -3,8 +3,11 @@
 namespace YounitedCredit\YounitedPay\Helper;
 
 use Magento\Framework\App\ProductMetadataInterface;
+use Magento\Framework\App\Request\Http as HttpRequest;
 use Magento\Framework\Encryption\EncryptorInterface;
 use Magento\Framework\Module\ModuleListInterface;
+use Magento\Framework\UrlInterface;
+use Magento\Store\Model\StoreManagerInterface;
 use YounitedCredit\YounitedPay\Model\Logger\YounitedLogger;
 use YounitedCredit\YounitedPay\Model\YounitedCacheHandler;
 use YounitedPaySDK\Client;
@@ -18,6 +21,11 @@ use YounitedPaySDK\Response\ResponseBuilder;
 
 class YounitedClient extends Client
 {
+    /**
+     * Maximum accepted difference, in seconds, between the webhook datetime header and the server clock
+     */
+    public const WEBHOOK_MAX_CLOCK_SKEW = 300;
+
     /**
      * @var string
      */
@@ -78,16 +86,37 @@ class YounitedClient extends Client
     private $stream;
 
     /**
+     * @var HttpRequest
+     */
+    private $httpRequest;
+
+    /**
+     * @var StoreManagerInterface
+     */
+    private $storeManager;
+
+    /**
      * Create new cURL http client object
+     *
+     * @param YounitedLogger $logger
+     * @param YounitedCacheHandler $cacheHandler
+     * @param ProductMetadataInterface $productMetadata
+     * @param ModuleListInterface $moduleListInterface
+     * @param EncryptorInterface $encryptor
+     * @param HttpRequest $httpRequest
+     * @param StoreManagerInterface $storeManager
      */
     public function __construct(
         YounitedLogger $logger,
         YounitedCacheHandler $cacheHandler,
         ProductMetadataInterface $productMetadata,
         ModuleListInterface $moduleListInterface,
-        EncryptorInterface $encryptor
-    ) 
-    {
+        EncryptorInterface $encryptor,
+        HttpRequest $httpRequest,
+        StoreManagerInterface $storeManager
+    ) {
+        $this->httpRequest = $httpRequest;
+        $this->storeManager = $storeManager;
         self::$MAX_BODY_SIZE = 1024 * 1024;
         $this->productMetadata = $productMetadata;
         $this->moduleList = $moduleListInterface;
@@ -189,21 +218,16 @@ class YounitedClient extends Client
             return new ErrorResponse(401);
         }
 
+        // The API version depends on the endpoint: the request knows it
         $headers = array_merge($additionnalHeaders, [
             'Content-Type' => 'application/json',
             'Accept' => 'application/json',
             'Authorization' => 'Bearer ' . $token,
-            'X-Api-Version' => '2025-01-01',
+            'cms_version' => 'Magento2 v' . $this->productMetadata->getVersion(),
+            'cms_version_module' => $this->moduleList->getOne('YounitedCredit_YounitedPay')['setup_version'] ?? 'None',
+            'x-api-version' => $request->getApiVersion() ? $request->getApiVersion() : '2024-01-01',
         ]);
         $request->setHeaders($headers);
-        
-        $version = explode('.', $this->productMetadata->getVersion());
-        $headers[] = [
-            'cms_version' => 'Magento2 v' . ($version[1] ?? 'None')
-        ];
-        $headers[] = [
-            'cms_version_module' => $this->moduleList->getOne('YounitedCredit_YounitedPay')['setup_version'] ?? 'None'
-        ];
 
         $response = $this->createResponse($request);
         $options = $this->createOptions($request, $response);
@@ -230,11 +254,8 @@ class YounitedClient extends Client
         }
         curl_close($this->ch);
 
-        try {
-            $this->logger->log('[younited pay] response : ' . json_encode($response->getResponse()->getModel()));
-        } catch (\Exception $e) {
-            $this->logger->log('[younited pay] exception response : ' . $e->getTraceAsString());   
-        }
+        // Response bodies contain customer data: only the status code is logged
+        $this->logger->log('[younited pay] response status: ' . $response->getResponse()->getStatusCode());
 
         // Get the response
         return $response->getResponse();
@@ -259,7 +280,10 @@ class YounitedClient extends Client
         $options[CURLOPT_TIMEOUT]        = 20;
         $options[CURLOPT_CONNECTTIMEOUT] = 8;
 
-        $this->logger->log('[younited pay] request to : ' . (string) $request->getUri());
+        $this->logger->log(
+            '[younited pay] request to: ' . $request->getMethod() . ' '
+            . $request->getUri()->getHost() . $request->getUri()->getPath()
+        );
 
         $options[CURLOPT_WRITEFUNCTION] = function ($ch, $data) use ($response, $options) {
             if (empty($response->getResponse()->getBody()) === false) {
@@ -290,7 +314,6 @@ class YounitedClient extends Client
                 $this->logger->debug('[younited pay] No stream content on webhook - created.');
             } else {
                 $body = $this->stream->create($content);
-                $this->logger->debug('[younited pay] Stream with content: ' . stream_get_contents($content));
             }
         } catch (InvalidArgumentException $e) {
             throw new RuntimeException('Unable to create stream "php://temp"');
@@ -299,6 +322,12 @@ class YounitedClient extends Client
         $message = DefaultResponse::getInstance(CallbackResponse::class)->withBody($body);
 
         $response = (new ResponseBuilder($message))->getResponse();
+
+        if ((string) $this->clientSecret === '') {
+            $this->logger->warning('[younited pay] Hash not accepted - webhook secret is empty once decrypted');
+            return $response->withStatus(401, 'Webhook secret not available');
+        }
+
         $headers = $this->get_apache_nginx_headers();
 
         $headerSignatureRequest = '';
@@ -322,28 +351,35 @@ class YounitedClient extends Client
 
         if (empty($headerSignatureRequest) === true || empty($headerDatetimeRequest) === true) {
             $this->logger->debug('[younited pay] Hash not accepted - timestamp or signature empty');
-            $this->logger->debug('[younited pay] Header Signature: ' . $headerSignatureRequest . ', Header Datetime: ' . $headerDatetimeRequest);
             return $response->withStatus(401, 'Signature or Datetime header empty');
         }
 
-        $currentWebhookUrl = (isset($_SERVER['HTTPS']) && $_SERVER['HTTPS'] === 'on' ? 'https' : 'http') . "://$_SERVER[HTTP_HOST]$_SERVER[REQUEST_URI]";
         $payload = file_get_contents('php://input');
 
-        $hashData = implode('|', [
-            $currentWebhookUrl,
-            $payload,
-            $headerDatetimeRequest,
-        ]);
-
-        $expectedSignature = hash_hmac('sha256', $hashData, $this->clientSecret);
-
-        if ($headerSignatureRequest !== $expectedSignature) {
+        // Constant-time compare. Never log the payload, the expected signature or the hashed data.
+        $signatureValid = false;
+        foreach ($this->getWebhookUrlCandidates() as $webhookUrl) {
+            $hashData = implode('|', [
+                $webhookUrl,
+                $payload,
+                $headerDatetimeRequest,
+            ]);
+            $expectedSignature = hash_hmac('sha256', $hashData, $this->clientSecret);
+            if (hash_equals($expectedSignature, (string) $headerSignatureRequest)) {
+                $signatureValid = true;
+                break;
+            }
+        }
+        if (!$signatureValid) {
             $this->logger->log('[younited pay] Hash not accepted - signature mismatch');
-            $this->logger->log('[younited pay] Payload: ' . $payload);
-            $this->logger->log('[younited pay] Current Webhook URL: ' . $currentWebhookUrl);
-            $this->logger->log('[younited pay] Expected Signature: ' . $expectedSignature);
-            $this->logger->log('[younited pay] Hash Data: ' . $hashData);
             return $response->withStatus(401, 'Hash not accepted.');
+        }
+
+        // A valid signature is only accepted within a short time window
+        $eventTime = strtotime((string) $headerDatetimeRequest);
+        if ($eventTime === false || abs(time() - $eventTime) > self::WEBHOOK_MAX_CLOCK_SKEW) {
+            $this->logger->warning('[younited pay] Hash not accepted - datetime header outside the accepted window');
+            return $response->withStatus(401, 'Stale or invalid datetime');
         }
 
         if (null !== $response->getBody()) {
@@ -351,6 +387,61 @@ class YounitedClient extends Client
         }
 
         return $response;
+    }
+
+    /**
+     * Contract reference carried by a verified webhook payload
+     *
+     * @param AbstractResponse $callbackResponse response returned by retrieveCallbackResponse()
+     *
+     * @return string|null null when the payload has no contract reference
+     */
+    public function getCallbackContractReference(AbstractResponse $callbackResponse)
+    {
+        try {
+            $model = $callbackResponse->getModel();
+        } catch (\Exception $e) {
+            return null;
+        }
+        if ($model instanceof \YounitedPaySDK\Model\Callback && (string) $model->getContractReference() !== '') {
+            return (string) $model->getContractReference();
+        }
+
+        return null;
+    }
+
+    /**
+     * URLs the webhook may have been signed with
+     *
+     * The scheme and host come from the store base URL (and the request scheme as resolved by
+     * Magento, which honours the SSL offloader header) rather than from raw server variables,
+     * so verification still works behind a TLS-terminating proxy.
+     *
+     * @return string[]
+     */
+    private function getWebhookUrlCandidates()
+    {
+        $requestUri = (string) $this->httpRequest->getRequestUri();
+        $isSecure = $this->httpRequest->isSecure();
+        $candidates = [];
+
+        try {
+            $baseUrl = $this->storeManager->getStore()->getBaseUrl(UrlInterface::URL_TYPE_WEB, $isSecure);
+            $parts = parse_url($baseUrl);
+            if (!empty($parts['scheme']) && !empty($parts['host'])) {
+                $candidates[] = $parts['scheme'] . '://' . $parts['host']
+                    . (isset($parts['port']) ? ':' . $parts['port'] : '') . $requestUri;
+            }
+        } catch (\Exception $e) {
+            $this->logger->warning('[younited pay] cannot resolve the store base URL for the webhook check');
+        }
+
+        $httpHost = (string) $this->httpRequest->getHttpHost(false);
+        if ($httpHost !== '') {
+            $candidates[] = ($isSecure ? 'https' : 'http') . '://' . $httpHost . $requestUri;
+        }
+
+        return array_values(array_unique($candidates));
     }
 
     /**

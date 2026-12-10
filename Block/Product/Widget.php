@@ -23,6 +23,7 @@ use Magento\Catalog\Api\ProductRepositoryInterface;
 use Magento\Checkout\Model\Session as CheckoutSession;
 use Magento\Store\Model\ScopeInterface;
 use YounitedCredit\YounitedPay\Helper\Config;
+use YounitedCredit\YounitedPay\Model\IpWhitelist;
 
 class Widget extends \Magento\Catalog\Block\Product\View
 {
@@ -57,6 +58,11 @@ class Widget extends \Magento\Catalog\Block\Product\View
     protected $checkoutSession;
 
     /**
+     * @var IpWhitelist
+     */
+    private $ipWhitelist;
+
+    /**
      * Widget constructor.
      *
      * @param \Magento\Catalog\Block\Product\Context $context
@@ -72,6 +78,7 @@ class Widget extends \Magento\Catalog\Block\Product\View
      * @param \YounitedCredit\YounitedPay\Helper\Maturity $maturityHelper
      * @param Magento\Checkout\Model\Session $checkoutSession
      * @param array $data
+     * @param IpWhitelist|null $ipWhitelist
      */
     public function __construct(
         \Magento\Catalog\Block\Product\Context $context,
@@ -86,7 +93,8 @@ class Widget extends \Magento\Catalog\Block\Product\View
         \Magento\Framework\Pricing\PriceCurrencyInterface $priceCurrency,
         \YounitedCredit\YounitedPay\Helper\Maturity $maturityHelper,
         CheckoutSession $checkoutSession,
-        array $data = []
+        array $data = [],
+        ?IpWhitelist $ipWhitelist = null
     ) {
         parent::__construct(
             $context,
@@ -104,6 +112,8 @@ class Widget extends \Magento\Catalog\Block\Product\View
 
         $this->maturityHelper = $maturityHelper;
         $this->checkoutSession = $checkoutSession;
+        $this->ipWhitelist = $ipWhitelist
+            ?: \Magento\Framework\App\ObjectManager::getInstance()->get(IpWhitelist::class);
     }
 
     /**
@@ -234,21 +244,8 @@ class Widget extends \Magento\Catalog\Block\Product\View
                 break;
         }
 
-        if ($this->getConfig(Config::XML_PATH_IS_IP_WHITELIST)) {
-            $allowedIps = explode(',', $this->getConfig(Config::XML_PATH_IP_WHITELIST));
-
-            /**
-             * Check HTTP_X_FORWARDED_FOR in case of CDN
-             */
-            $ip = $this->_request->getServer('HTTP_X_FORWARDED_FOR')
-                ? $this->_request->getServer('HTTP_X_FORWARDED_FOR')
-                : $this->_request->getServer('REMOTE_ADDR');
-            $ip = explode(', ', $ip);
-            $ip = $ip[0];
-
-            if (!in_array($ip, $allowedIps)) {
-                return false;
-            }
+        if (!$this->ipWhitelist->isAllowed($this->getStoreCode())) {
+            return false;
         }
 
         return true;

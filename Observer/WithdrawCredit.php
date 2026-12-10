@@ -33,6 +33,7 @@ use YounitedCredit\YounitedPay\Helper\Config;
 use YounitedCredit\YounitedPay\Helper\Maturity;
 use YounitedCredit\YounitedPay\Helper\YounitedClient;
 use YounitedCredit\YounitedPay\Observer\RequestHandler;
+use YounitedCredit\YounitedPay\Model\V2\PaymentApi;
 use YounitedPaySDK\Model\CancelContract;
 use YounitedPaySDK\Model\WithdrawContract;
 use YounitedPaySDK\Request\CancelContractRequest;
@@ -51,6 +52,11 @@ class WithdrawCredit extends RequestHandler
     protected $searchCriteriaBuilder;
 
     /**
+     * @var PaymentApi
+     */
+    private $paymentApi;
+
+    /**
      * WithdrawCredit constructor.
      *
      * @param Maturity $maturityHelper
@@ -61,7 +67,7 @@ class WithdrawCredit extends RequestHandler
      * @param ManagerInterface $messageManager
      * @param YounitedLogger $logger
      * @param YounitedClient $client
-
+     * @param PaymentApi $paymentApi
      */
     public function __construct(
         Maturity $maturityHelper,
@@ -71,9 +77,11 @@ class WithdrawCredit extends RequestHandler
         DateTime $date,
         ManagerInterface $messageManager,
         YounitedLogger $logger,
-        YounitedClient $client
+        YounitedClient $client,
+        PaymentApi $paymentApi
     ) {
         parent::__construct($maturityHelper, $date, $messageManager, $logger, $client);
+        $this->paymentApi = $paymentApi;
 
         $this->creditmemoRepository = $creditmemoRepository;
         $this->searchCriteriaBuilder = $searchCriteriaBuilder;
@@ -105,8 +113,12 @@ class WithdrawCredit extends RequestHandler
             return $this;
         }
 
-        $credentials = $this->maturityHelper->getApiCredentials($order->getStoreId());
         $informations = $payment->getAdditionalInformation();
+        $paymentStatus = $informations['Payment Status'] ?? null;
+        if (empty($informations['Payment ID']) || $paymentStatus === null) {
+            // No Younited contract was initialised for this order: nothing to update
+            return $this;
+        }
         $orderTotal = (float)$order->getGrandTotal();
         $refundTotal = $creditmemo->getGrandTotal();
         $status = false;
@@ -119,21 +131,26 @@ class WithdrawCredit extends RequestHandler
             $refundTotal += (float)$memo->getGrandTotal();
         }
 
+        if (PaymentApi::isV2Payment($informations)) {
+            $this->updatePayment($creditmemo, $informations, (float) $refundTotal, $orderTotal);
+            return $this;
+        }
+
         $allowCall = true;
-        if ($informations["Payment Status"] == Config::CREDIT_STATUS_CANCELED) {
+        if ($paymentStatus == Config::CREDIT_STATUS_CANCELED) {
             $allowCall = false;
         }
 
         if ($refundTotal >= $orderTotal
-            && $informations["Payment Status"] != Config::CREDIT_STATUS_CANCELED
-            && $informations["Payment Status"] != Config::CREDIT_STATUS_ACTIVATED) {
+            && $paymentStatus != Config::CREDIT_STATUS_CANCELED
+            && $paymentStatus != Config::CREDIT_STATUS_ACTIVATED) {
             // Total refund
             $status = Config::CREDIT_STATUS_CANCELED;
             $request = new CancelContractRequest();
             $body = new CancelContract();
         } elseif ($allowCall) {
             // Partial refund
-            if ($informations["Payment Status"] != Config::CREDIT_STATUS_ACTIVATED) {
+            if ($paymentStatus != Config::CREDIT_STATUS_ACTIVATED) {
                 throw new LocalizedException(
                     __('Younited Pay : please consider either make a total refund,'
                         . ' or make a partial refund AFTER you ship the order.')
@@ -147,21 +164,91 @@ class WithdrawCredit extends RequestHandler
         $order->setDisableYounitedCall(true);
 
         if ($allowCall) {
-            $informations = $this->sendRequest(
+            $result = $this->sendRequest(
                 $body,
                 $request,
                 $informations,
-                $order->getStoreId(),
-                $status,
-                'An error occured with Younited Payment refund. Please do it manually from Younited Payment dashboard.',
+                (int) $order->getStoreId(),
+                $status ?: '',
+                '',
                 'Younited Payment contract successfully updated.'
             );
-        }
-
-        if ($informations) {
-            $order->getPayment()->setAdditionalInformation($informations);
+            if ($result === false) {
+                // Throwing rolls back the credit memo transaction: Magento and Younited stay consistent
+                throw new LocalizedException(
+                    __('Younited Pay: the refund could not be applied to the contract. The credit memo was not'
+                        . ' created. Please retry, or cancel the contract from the Younited Pay dashboard.')
+                );
+            }
+            $order->getPayment()->setAdditionalInformation($result);
         }
 
         return $this;
+    }
+
+    /**
+     * Cancel (before execution) or refund (after execution) the payment of the credit memo
+     *
+     * Any API failure throws, so the credit memo transaction is rolled back.
+     *
+     * @param \Magento\Sales\Model\Order\Creditmemo $creditmemo
+     * @param array $informations
+     * @param float $refundTotal total refunded on the order including this credit memo
+     * @param float $orderTotal
+     *
+     * @return void
+     * @throws LocalizedException
+     */
+    private function updatePayment($creditmemo, array $informations, float $refundTotal, float $orderTotal)
+    {
+        $order = $creditmemo->getOrder();
+        $paymentStatus = $informations['Payment Status'] ?? null;
+        $paymentId = (string) $informations['Payment ID'];
+        $storeId = (int) $order->getStoreId();
+        $amount = round((float) $creditmemo->getGrandTotal(), 2);
+
+        // Already cancelled (e.g. credit memo created by the cancellation notification)
+        if ($paymentStatus === Config::CREDIT_STATUS_CANCELED) {
+            return;
+        }
+
+        $order->setDisableYounitedCall(true);
+
+        if ($paymentStatus !== Config::CREDIT_STATUS_ACTIVATED) {
+            // Not executed yet: only a total cancellation is possible
+            if ($refundTotal + 0.01 < $orderTotal) {
+                throw new LocalizedException(
+                    __('Younited Pay : please consider either make a total refund,'
+                        . ' or make a partial refund AFTER you ship the order.')
+                );
+            }
+            if (!$this->paymentApi->cancel($paymentId, $storeId)) {
+                throw new LocalizedException(
+                    __('Younited Pay: the refund could not be applied to the contract. The credit memo was not'
+                        . ' created. Please retry, or cancel the contract from the Younited Pay dashboard.')
+                );
+            }
+            $informations['Payment Status'] = Config::CREDIT_STATUS_CANCELED;
+        } else {
+            // Same key when the same credit memo is submitted again, so Younited does not refund twice
+            $alreadyRefunded = round($refundTotal - $amount, 2);
+            $idempotencyKey = sprintf(
+                '%s-%s-%s',
+                $order->getIncrementId(),
+                number_format($alreadyRefunded, 2, '.', ''),
+                number_format($amount, 2, '.', '')
+            );
+            if (!$this->paymentApi->refund($paymentId, $amount, $idempotencyKey, $storeId)) {
+                throw new LocalizedException(
+                    __('Younited Pay: the refund could not be applied to the contract. The credit memo was not'
+                        . ' created. Please retry, or cancel the contract from the Younited Pay dashboard.')
+                );
+            }
+            $informations['Refunded Amount'] = number_format($alreadyRefunded + $amount, 2, '.', '');
+        }
+
+        $informations['Payment Status updated on'] = $this->date->date();
+        $order->getPayment()->setAdditionalInformation($informations);
+        $this->messageManager->addSuccessMessage(__('Younited Payment contract successfully updated.'));
     }
 }

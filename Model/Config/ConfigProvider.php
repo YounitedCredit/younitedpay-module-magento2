@@ -28,6 +28,7 @@ use Magento\Framework\View\Asset\Repository;
 use Magento\Quote\Api\CartTotalRepositoryInterface;
 use Magento\Store\Model\StoreManagerInterface;
 use YounitedCredit\YounitedPay\Helper\Maturity;
+use YounitedCredit\YounitedPay\Model\IpWhitelist;
 
 class ConfigProvider implements ConfigProviderInterface
 {
@@ -82,6 +83,11 @@ class ConfigProvider implements ConfigProviderInterface
     protected $scopeConfig;
 
     /**
+     * @var IpWhitelist
+     */
+    private $ipWhitelist;
+
+    /**
      * ConfigProvider constructor.
      *
      * @param CheckoutSession $checkoutSession
@@ -92,6 +98,7 @@ class ConfigProvider implements ConfigProviderInterface
      * @param Repository $assetRepository
      * @param ProductMetadataInterface $productMetadata
      * @param \Magento\Framework\App\Config\ScopeConfigInterface $scopeConfig
+     * @param IpWhitelist $ipWhitelist
      */
     public function __construct(
         CheckoutSession $checkoutSession,
@@ -101,8 +108,10 @@ class ConfigProvider implements ConfigProviderInterface
         Maturity $maturityHelper,
         Repository $assetRepository,
         ProductMetadataInterface $productMetadata,
-        \Magento\Framework\App\Config\ScopeConfigInterface $scopeConfig
+        \Magento\Framework\App\Config\ScopeConfigInterface $scopeConfig,
+        IpWhitelist $ipWhitelist
     ) {
+        $this->ipWhitelist = $ipWhitelist;
         $this->checkoutSession = $checkoutSession;
         $this->cartTotalRepository = $cartTotalRepository;
         $this->storeManager = $storeManager;
@@ -140,7 +149,10 @@ class ConfigProvider implements ConfigProviderInterface
                     'logo' => $this->assetRepository
                         ->createAsset('YounitedCredit_YounitedPay::images/logo-younitedpay-payment.png')
                         ->getUrl(),
-                    'maturities' => $this->maturityHelper->getInstallments($grandTotal, $this->getStoreCode()),
+                    // No offer for a visitor outside the IP whitelist (the method is not available either)
+                    'maturities' => $this->ipWhitelist->isAllowed($this->getStore()->getId())
+                        ? $this->maturityHelper->getInstallments($grandTotal, $this->getStoreCode())
+                        : [],
                     'phoneAreaCode' => $defaultPhoneAreaCode,
                     'phoneError' => '',
                 ]

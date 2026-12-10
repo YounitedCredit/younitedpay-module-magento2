@@ -41,7 +41,7 @@
         <div class="younited_block yp-pb-2 yp-pt-2 yp-my-2">
             <div class="yp-cursor-pointer yp-flex yp-flex-row yp-items-center yp-flex-wrap yp-block-content">
                 <?php $logoImg = 'logo-younitedpay' . ( $blockName === 'cart' ? '-btn' : '' ) . '.png'; ?>
-                <img class="yp-mb-2 yp-logo lazyloaded" src="<?= $block->escapeHtml($block->getImageSrc($logoImg)) ?>"
+                <img class="yp-mb-2 yp-logo lazyloaded" src="<?= $block->escapeUrl($block->getImageSrc($logoImg)) ?>"
                     alt="<?= $block->escapeHtml(__("Younited Pay")) ?>" />
                 <?php $i = 0; ?>
                 <?php if (empty($installments) === false && is_array($installments)): ?>
@@ -49,8 +49,8 @@
                     <?php $defaultMaturity = ($i == 0) ? $amount : $defaultMaturity; ?>
                     <?php $defaultInstallment = ($i == 0) ? $installment : $defaultInstallment; ?>
                     <?php $background_block = ($i == 0) ? ' yp-bg-black-btn' : ''; ?>
-                    <span class="yp-flex yp-flex-row yp-space-x-1 yp-mx-2 yp-mb-1 maturity_installment maturity_installment<?= $i . $background_block; ?>"
-                        data-key="<?= $i ?>"
+                    <span class="yp-flex yp-flex-row yp-space-x-1 yp-mx-2 yp-mb-1 maturity_installment maturity_installment<?= (int) $i ?><?= $block->escapeHtmlAttr($background_block) ?>"
+                        data-key="<?= (int) $i ?>"
                         data-maturity="<?= $block->escapeHtml($installment) ?>"
                         data-amount="<?= $block->escapeHtml($amount['monthlyInstallmentAmount']) ?>"
                         data-initamount="<?= $block->escapeHtml($amount['requestedAmount']) ?>"
@@ -61,7 +61,7 @@
                     >
                         <span class="yp-inline-block yp-h-10">
                             <span class="yp-inline-block yp-transition-all yp-border-opacity-100 yp-h-10 
-                                blocks_maturity block_maturity<?= $i ?> yp-flex flexmiddle ">
+                                blocks_maturity block_maturity<?= (int) $i ?> yp-flex flexmiddle ">
                                 <span class="yp-flex flexmiddle yp-p-2 yp-rounded-sm yp-transition-colors 
                                 yp-duration-500 yp-select-none">
                                     <?= $block->escapeHtml($installment) ?>x
@@ -76,11 +76,11 @@
                 </div>
                 <div class="yp-cursor-pointer yp-flex yp-flex-row yp-items-center yp-flex-wrap yp-text-xs yp-p-2 yp-pb-0">
                     <a href="#younited_popupzone" class="yp-kml">
-                        <p><?= __("Click to learn more") ?></p>
+                        <p><?= $block->escapeHtml(__("Click to learn more"), ['b']) ?></p>
                     </a>
                 </div>
                 <p class="yp-pol-purpledark yp-weight600 yp-mt-4">
-                    <?= __('Warning ! Taking out a loan costs money and must be repaid.') ?>
+                    <?= $block->escapeHtml(__('Warning ! Taking out a loan costs money and must be repaid.'), ['b']) ?>
                 </p>
         </div>
         <div id="younited_popupzone" class="yp-inset-0 yp-flex yp-fixed yp-justify-center yp-items-center yp-z-100 yp-bg-black yp-bg-opacity-50" style="display:none!important;">
@@ -98,19 +98,19 @@
                     <div class="yp-mt-7 yp-font-normal">
                         <span class="yp-step">
                             <span class="yp-linumber">1</span>
-                            <span><?= __("At checkout step, select <b>Younited Pay</b>") ?></span>
+                            <span><?= $block->escapeHtml(__("At checkout step, select <b>Younited Pay</b>"), ['b']) ?></span>
                         </span>
                         <span class="yp-step">
                             <span class="yp-linumber">2</span>
-                            <span><?= __("Choose the repayment <b>duration</b>") ?></span>
+                            <span><?= $block->escapeHtml(__("Choose the repayment <b>duration</b>"), ['b']) ?></span>
                         </span>
                         <span class="yp-step">
                             <span class="yp-linumber">3</span>
-                            <span><?= __("<b>Simply</b> and <b>securely</b> connect your bank account") ?></span>
+                            <span><?= $block->escapeHtml(__("<b>Simply</b> and <b>securely</b> connect your bank account"), ['b']) ?></span>
                         </span>
                         <span class="yp-step">
                             <span class="yp-linumber">4</span>
-                            <span><?= __("Receive a response <b>within seconds</b>") ?></span>
+                            <span><?= $block->escapeHtml(__("Receive a response <b>within seconds</b>"), ['b']) ?></span>
                         </span>
                     </div>
                     <p class="yp-mt-6">
@@ -120,17 +120,17 @@
                         <span class="yp-inline-block yp-h-10"></span>
                     </p>
                     <span class="yp-flex yp-popup-logo yp-pl-2">
-                        <img class="lazyloaded" src="<?= $block->escapeHtml($block->getImageSrc('logo-younitedpay.png')) ?>" alt="youpay"
+                        <img class="lazyloaded" src="<?= $block->escapeUrl($block->getImageSrc('logo-younitedpay.png')) ?>" alt="youpay"
                             data-ll-status="loaded" />
                         <noscript>
-                            <img src="<?= $block->escapeHtml($block->getImageSrc('logo-younitedpay.png')) ?>" alt="youpay">
+                            <img src="<?= $block->escapeUrl($block->getImageSrc('logo-younitedpay.png')) ?>" alt="youpay">
                         </noscript>
                     </span>
                 </div>
                 <div class="yp-right yp-p-6 yp-h-full yp-w-full md:yp-w-3/5 yp-pb-24 md:yp-pb-8 md:yp-pt-8 yp-flex yp-flex-col yp-align-center yp-bg-beige">
                     <div class="yp-flex-grow">
                         <div class="yp-text-base yp-mt-4 yp-mb-5 yp-h4 yp-text-center">
-                            <span > <?= __('Start paying in just 30 days !') ?></span>
+                            <span > <?= $block->escapeHtml(__('Start paying in just 30 days !'), ['b']) ?></span>
                         </div>
                         <div class="yp-flex yp-justify-center yp-mt-6">
                             <?php if (empty($installments) === false && is_array($installments)): ?>
@@ -138,8 +138,8 @@
                             <?php foreach ($installments as $installment => $amount): ?>
                                 <?php $defautAmount = ($i == 0) ? $amount : $defautAmount ?>
                                 <?php $background_block = ($i == 0) ? ' yp-bg-black-btn' : ''; ?>
-                                <span class="yp-flex yp-flex-row yp-space-x-1 yp-mx-2 yp-mb-1 maturity_installment maturity_installment<?= $i . $background_block ?>"
-                                    data-key="<?= $i ?>"
+                                <span class="yp-flex yp-flex-row yp-space-x-1 yp-mx-2 yp-mb-1 maturity_installment maturity_installment<?= (int) $i ?><?= $block->escapeHtmlAttr($background_block) ?>"
+                                    data-key="<?= (int) $i ?>"
                                     data-maturity="<?= $block->escapeHtml($installment) ?>"
                                     data-amount="<?= $block->escapeHtml($amount['monthlyInstallmentAmount']) ?>"
                                     data-initamount="<?= $block->escapeHtml($amount['requestedAmount']) ?>"
@@ -150,7 +150,7 @@
                                 >
                                     <span class="yp-inline-block yp-h-10">
                                         <span class="yp-inline-block yp-transition-all yp-border-opacity-100 yp-h-10 
-                                            blocks_maturity block_maturity<?= $i ?> yp-flex flexmiddle ">
+                                            blocks_maturity block_maturity<?= (int) $i ?> yp-flex flexmiddle ">
                                             <span class="yp-flex flexmiddle yp-p-2 yp-rounded-sm yp-transition-colors 
                                             yp-duration-500 yp-select-none">
                                                 <?= $block->escapeHtml($installment) ?>x
@@ -163,38 +163,38 @@
                             <?php endif; ?>
                         </div>
                         <div class="yp-flex yp-justify-center yp-align-center yp-font-bold yp-text-md yp-font-family-rg yp-mt-6 yp-mb-3">
-                            <span > <?= __('Payment in') ?></span>&nbsp;
+                            <span > <?= $block->escapeHtml(__('Payment in'), ['b']) ?></span>&nbsp;
                             <span class="yp-pol-purpledark yp-pol-purple">
                                 <span class="yp-install-maturity-lite"><?= $block->escapeHtml($defaultInstallment) ?></span>
-                                <span > <?= __('times') ?></span>
+                                <span > <?= $block->escapeHtml(__('times'), ['b']) ?></span>
                             </span>
                         </div>
                         <div class="yp-info-buy yp-flex yp-font-family-rg yp-mt-6 yp-justify-between yp-items-center">
                             <p class="yp-flex yp-items-center yp-weight600 yp-pol-purpledark yp-text-20">
-                                <span > <?= __('Your purchase for ') ?></span>&nbsp;
+                                <span > <?= $block->escapeHtml(__('Your purchase for '), ['b']) ?></span>&nbsp;
                                 <span class="yp-pol-purple yp-text-20 yp-font-bold yp-font-family-rg yp-install-amount">
                                     <?= $block->escapeHtml($defaultMaturity['monthlyInstallmentAmount'] ?? 0) ?>
                                 </span>&nbsp;&euro; / 
-                                <span > <?= __('months') ?></span>
+                                <span > <?= $block->escapeHtml(__('months'), ['b']) ?></span>
                             </p>
                         </div>
 
                         <div class="yp-border-prple yp-border-2 yp-p-3 yp-rounded-bg yp-mt-6">
                             <div class="yp-mb-8 yp-text-lg yp-pol-purpledark">
                                 <div class="yp-flex yp-flex-row yp-justify-between yp-pol-purple yp-mb-2 yp-text-20 yp-weight600">
-                                    <span><b><span > <?= __('Total amount due') ?></span></b></span>
+                                    <span><b><span > <?= $block->escapeHtml(__('Total amount due'), ['b']) ?></span></b></span>
                                     <span class="yp-mw85 yp-text-right">
                                         <span class="yp-total" ><?= $block->escapeHtml($defaultMaturity['creditTotalAmount'] ?? 0)  ?></span>&nbsp;€
                                     </span>
                                 </div>
                                 <div class="yp-flex yp-flex-row yp-justify-between yp-mb-2">
-                                    <p class="yp-pol-purpledark yp-font-normal">&nbsp;&nbsp;&nbsp;<span > <?= __('Total credit amount') ?></span></p>
+                                    <p class="yp-pol-purpledark yp-font-normal">&nbsp;&nbsp;&nbsp;<span > <?= $block->escapeHtml(__('Total credit amount'), ['b']) ?></span></p>
                                     <p class="yp-weight600 yp-pol-purpledark yp-mw85 yp-text-right">
                                         <span class="yp-amount" ><?= $block->escapeHtml($defaultMaturity['requestedAmount'] ?? 0)  ?></span>&nbsp;€
                                     </p>
                                 </div>
                                 <div class="yp-flex yp-flex-row yp-justify-between yp-pb-6">
-                                    <p class="yp-pol-purpledark yp-font-normal">&nbsp;&nbsp;&nbsp;<span > <?= __('Interest (excl. optional insurance)') ?></span></p>
+                                    <p class="yp-pol-purpledark yp-font-normal">&nbsp;&nbsp;&nbsp;<span > <?= $block->escapeHtml(__('Interest (excl. optional insurance)'), ['b']) ?></span></p>
                                     <p class="yp-weight600 yp-pol-purpledark yp-mw85 yp-text-right">
                                         <span class="yp-interest" ><?= $block->escapeHtml($defaultMaturity['interestsTotalAmount'] ?? 0) ?></span>&nbsp;€
                                     </p>
@@ -202,9 +202,9 @@
                             </div>
                             <div class="yp-mt-6 block_contents block_content_range">
                                 <div class="yp-justify-between yp-flex yp-flex-row yp-mb-2 yp-text-20">
-                                    <span class="yp-weight600 yp-pol-purpledark" > <?= __('Fixed APR') ?>
+                                    <span class="yp-weight600 yp-pol-purpledark" > <?= $block->escapeHtml(__('Fixed APR'), ['b']) ?>
                                         <?php if ($currentLocale != 'es'): ?>
-                                            <br><span > <?= __('(excluding optional insurance)') ?></span>
+                                            <br><span > <?= $block->escapeHtml(__('(excluding optional insurance)'), ['b']) ?></span>
                                         <?php endif ?>
                                     </span>
                                     <span class="yp-weight600 yp-pol-purpledark yp-mw85 yp-text-right">
@@ -212,7 +212,7 @@
                                     </span>
                                 </div>
                                 <div class="yp-justify-between yp-flex yp-flex-row yp-mb-2 yp-pol-purpledark yp-font-normal">
-                                    <span > <?= __('Fixed lending rate') ?></span>
+                                    <span > <?= $block->escapeHtml(__('Fixed lending rate'), ['b']) ?></span>
                                     <span class="yp-weight600 yp-mw85 yp-text-right">
                                         <span class="yp-tdf" ><?= $block->escapeHtml($defaultMaturity['annualDebitRate']?? 0) ?></span> %
                                     </span>
@@ -222,12 +222,12 @@
 
                         <div class="yp-text-responsabilities yp-my-4">
                             <p class="yp-weight600 yp-pol-purpledark yp-text-20"> 
-                                <?= __('Warning ! Taking out a loan costs money and must be repaid.') ?>
+                                <?= $block->escapeHtml(__('Warning ! Taking out a loan costs money and must be repaid.'), ['b']) ?>
                             </p>
                         </div>
                         <div class="yp-flex yp-justify-end">
                             <button class="btn younited_btnhide yp-shadow-none yp-opacity-100 yp-mt-3 yp-right-4">
-                                <?= __('Close') ?>
+                                <?= $block->escapeHtml(__('Close'), ['b']) ?>
                             </button>
                         </div>
                     </div>
@@ -236,15 +236,18 @@
         </div>
     </div>
     <script type="text/x-magento-init">
-            {
-                "*": {
-                    "ypwidget" : {
-                        "url": "<?= $block->escapeUrl($block->getUrl('younited/ajax/maturity')) ?>",
-                        "loader": "<?= $block->escapeUrl($block->getViewFileUrl('images/loader-2.gif')); ?>",
-                        "store": "<?= $block->escapeHtml($block->getStoreCode()) ?>"
-                    }
-                }
-            }
+        <?= /* @noEscape */ json_encode(
+            [
+                '*' => [
+                    'ypwidget' => [
+                        'url' => $block->getUrl('younited/ajax/maturity'),
+                        'loader' => $block->getViewFileUrl('images/loader-2.gif'),
+                        'store' => (string) $block->getStoreCode(),
+                    ],
+                ],
+            ],
+            JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_SLASHES
+        ) ?>
 
     </script>
 <?php endif; ?>

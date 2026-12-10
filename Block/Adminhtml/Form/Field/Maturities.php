@@ -21,12 +21,26 @@ namespace YounitedCredit\YounitedPay\Block\Adminhtml\Form\Field;
 
 use Magento\Framework\View\Element\Context;
 use YounitedCredit\YounitedPay\Helper\Maturity;
-Use YounitedCredit\YounitedPay\Helper\YounitedClient;
-use YounitedPaySDK\Request\BestPriceRequest;
-use YounitedPaySDK\Model\BestPrice;
+use YounitedCredit\YounitedPay\Helper\Config;
+use YounitedCredit\YounitedPay\Helper\YounitedClient;
+use YounitedCredit\YounitedPay\Model\Cache\YounitedCache;
+use YounitedPaySDK\Model\NewAPI\Request\GetOffers;
+use YounitedPaySDK\Request\NewAPI\GetOffersRequest;
 
 class Maturities extends \Magento\Framework\View\Element\Html\Select
 {
+    /**
+     * Offers change rarely, but must not stay stale for long once credentials or mode change
+     */
+    private const CACHE_LIFETIME = 10800;
+
+    /**
+     * Amount and maturity range used to list every maturity offered to the shop
+     */
+    private const OFFERS_AMOUNT = 1500;
+    private const OFFERS_MATURITY_MIN = 1;
+    private const OFFERS_MATURITY_MAX = 84;
+
     /**
      * @var Maturity
      */
@@ -60,8 +74,9 @@ class Maturities extends \Magento\Framework\View\Element\Html\Select
         $this->maturityHelper = $maturityHelper;
         $this->client = $client;
 
-        $this->setData('cache_key', $this->getCacheKey());
-        $this->setData('cache_lifetime', 31536000);
+        $this->setData('cache_lifetime', self::CACHE_LIFETIME);
+        // Cleaned with the module cache type, e.g. when the module configuration is saved
+        $this->setData('cache_tags', [YounitedCache::CACHE_TAG]);
     }
 
     /**
@@ -73,8 +88,13 @@ class Maturities extends \Magento\Framework\View\Element\Html\Select
      */
     public function getCacheKeyInfo()
     {
+        $request = $this->getRequest();
         $key = parent::getCacheKeyInfo();
-        $key[] = "Maturities_Config";
+        $key[] = 'Maturities_Config';
+        // The offer list depends on the configuration scope (credentials and API mode)
+        $key[] = 'store_' . (int) $request->getParam('store');
+        $key[] = 'website_' . (int) $request->getParam('website');
+        $key[] = 'mode_' . (string) $this->getScopeMode();
         return $key;
     }
 
@@ -91,24 +111,37 @@ class Maturities extends \Magento\Framework\View\Element\Html\Select
             $this->_maturities = [];
             $i = 1;
 
-            if ($storeId = $this->getRequest()->getParam('store')) {
-                $credentials = $this->maturityHelper->getApiCredentials($storeId);
-            } elseif ($websiteId = $this->getRequest()->getParam('website')) {
-                $credentials = $this->maturityHelper->getApiCredentials(false, $websiteId);
+            $credentials = false;
+            try {
+                if ($storeId = $this->getRequest()->getParam('store')) {
+                    $credentials = $this->maturityHelper->getApiCredentials((int) $storeId);
+                } elseif ($websiteId = $this->getRequest()->getParam('website')) {
+                    $credentials = $this->maturityHelper->getApiCredentials((int) $websiteId, true);
+                } else {
+                    $credentials = $this->maturityHelper->getApiCredentials(0);
+                }
+            } catch (\Exception $e) {
+                $credentials = false;
             }
 
-            if ($credentials === false) {
+            if ($credentials === false || empty($credentials['shopCode'])) {
+                // The offers depend on the shop code: nothing to list until it is configured
                 return [];
             }
 
             $client = $this->client;
-            $body = new BestPrice();
-            $body->setBorrowedAmount(3500);
-
-            $request = ($credentials['mode'] === 'dev')
-                ? (new BestPriceRequest())->enableSandbox()->setModel($body)
-                : (new BestPriceRequest())->setModel($body);
             try {
+                $body = (new GetOffers())
+                    ->setShopCode($credentials['shopCode'])
+                    ->setAmount(self::OFFERS_AMOUNT)
+                    ->setMaturityRangeMin(self::OFFERS_MATURITY_MIN)
+                    ->setMaturityRangeStep(1)
+                    ->setMaturityRangeMax(self::OFFERS_MATURITY_MAX);
+
+                $request = ($credentials['mode'] === 'dev')
+                    ? (new GetOffersRequest())->enableSandbox()->setModel($body)
+                    : (new GetOffersRequest())->setModel($body);
+
                 $response = $client->setCredential(
                     $credentials['clientId'],
                     $credentials['clientSecret']
@@ -116,9 +149,10 @@ class Maturities extends \Magento\Framework\View\Element\Html\Select
 
                 if ($response->getStatusCode() == 200) {
                     foreach ($response->getModel() as $oneOffer) {
-                        $val = $oneOffer->getMaturityInMonths();
+                        $val = (int) $oneOffer->getMaturityInMonths();
                         $this->_maturities[$val] = $val . 'x';
                     }
+                    ksort($this->_maturities);
                 }
             } catch (\Exception $e) {
                 $this->_maturities = [];
@@ -129,6 +163,32 @@ class Maturities extends \Magento\Framework\View\Element\Html\Select
             return $this->_maturities[$maturity] ?? null;
         }
         return $this->_maturities;
+    }
+
+    /**
+     * API mode (sandbox / production) of the configuration scope being edited
+     *
+     * @return string
+     */
+    private function getScopeMode()
+    {
+        $request = $this->getRequest();
+        if ($storeId = (int) $request->getParam('store')) {
+            return (string) $this->_scopeConfig->getValue(
+                Config::XML_PATH_API_DEV_MODE,
+                \Magento\Store\Model\ScopeInterface::SCOPE_STORE,
+                $storeId
+            );
+        }
+        if ($websiteId = (int) $request->getParam('website')) {
+            return (string) $this->_scopeConfig->getValue(
+                Config::XML_PATH_API_DEV_MODE,
+                \Magento\Store\Model\ScopeInterface::SCOPE_WEBSITE,
+                $websiteId
+            );
+        }
+
+        return (string) $this->_scopeConfig->getValue(Config::XML_PATH_API_DEV_MODE);
     }
 
     /**

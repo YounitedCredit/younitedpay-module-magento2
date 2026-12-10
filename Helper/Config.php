@@ -38,10 +38,16 @@ class Config
     const XML_PATH_API_DEV_MODE = 'younited_setup/general/mode';
     const XML_PATH_API_CLIENT_ID = 'younited_setup/general/client_id';
     const XML_PATH_API_CLIENT_SECRET = 'younited_setup/general/client_secret';
+    const XML_PATH_API_SHOP_CODE = 'younited_setup/general/shop_code';
     const XML_PATH_API_SECRET_WEBHOOK = 'younited_setup/general/secret_webhook';
 
     const XML_PATH_API_CLIENT_ID_PRODUCTION = 'younited_setup/general/client_id_production';
     const XML_PATH_API_CLIENT_SECRET_PRODUCTION = 'younited_setup/general/client_secret_production';
+    const XML_PATH_API_SHOP_CODE_PRODUCTION = 'younited_setup/general/shop_code_production';
+    const XML_PATH_INVOICE_MODE = 'younited_setup/general/invoice_mode';
+
+    const INVOICE_MODE_AUTOMATIC = 'automatic';
+    const INVOICE_MODE_MANUAL = 'manual';
     const XML_PATH_API_SECRET_WEBHOOK_PRODUCTION = 'younited_setup/general/secret_webhook_production';
 
     const CREDIT_STATUS_TO_CONFIRME = 'To confirme';
